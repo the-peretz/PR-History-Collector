@@ -1,3 +1,5 @@
+import pytest
+
 from rules_miner.clusterer import cluster_rules
 
 
@@ -31,6 +33,27 @@ def test_sorts_by_support_and_assigns_confidence():
     rules = cluster_rules(asks, min_support=3)
     assert [r["confidence"] for r in rules] == ["high", "medium"]
     assert rules[0]["support"] == 12
+
+
+@pytest.mark.parametrize(
+    ("support", "confidence"),
+    [(4, "low"), (5, "medium"), (9, "medium"), (10, "high")],
+)
+def test_confidence_thresholds_count_distinct_prs(support, confidence):
+    prs = list(range(1, support + 1))
+    asks = [_ask("testing", "Add tests", prs)]
+
+    [rule] = cluster_rules(asks)
+    assert rule["support"] == support
+    assert rule["evidence_prs"] == prs
+    assert rule["confidence"] == confidence
+
+    # Another review on the same PR does not add independent evidence.
+    asks.append(_ask("testing", "Add tests", [prs[0]]))
+    [repeated] = cluster_rules(asks)
+    assert repeated["support"] == support
+    assert repeated["evidence_prs"] == prs
+    assert repeated["confidence"] == confidence
 
 
 def test_group_asks_has_no_floor_and_merges_exact_wording():
