@@ -26,6 +26,8 @@ matching requests supported by at least three distinct PRs. Inspect `evidence_pr
 in `demo-history/candidates.json` and read the corresponding reviews under
 `demo-history/prs/org=sample/repo=shop/year=2026/`. This exercise skips model extraction
 and never approves a rule or posts a comment.
+For a worked example of why three distinct PRs matter, see
+[Trace a candidate to its review evidence](../docs/mining.md#trace-a-candidate-to-its-review-evidence).
 
 Remove the generated files when finished.
 
