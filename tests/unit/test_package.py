@@ -3,7 +3,7 @@ from importlib.metadata import distribution
 
 def test_collector_entry_point():
     dist = distribution("pr-collector")
-    assert dist.version == "0.1.1"
+    assert dist.version == "0.1.2"
     entries = {e.name: e.value for e in dist.entry_points if e.group == "console_scripts"}
     assert entries == {
         "portal-api": "portal.api:main",

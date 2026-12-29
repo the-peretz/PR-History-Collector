@@ -26,8 +26,8 @@ check leaves the collector idle.
 
 ```sh
 uv build --wheel
-python3 -m zipfile -l dist/pr_collector-0.1.1-py3-none-any.whl
-uv run --isolated --no-project --with dist/pr_collector-0.1.1-py3-none-any.whl python -I -c 'from collector.__main__ import main; assert callable(main)'
+python3 -m zipfile -l dist/pr_collector-0.1.2-py3-none-any.whl
+uv run --isolated --no-project --with dist/pr_collector-0.1.2-py3-none-any.whl python -I -c 'from collector.__main__ import main; assert callable(main)'
 ```
 
 ## Before review

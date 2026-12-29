@@ -139,6 +139,7 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile
           platforms: linux/amd64,linux/arm64
+          no-cache-filters: base
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

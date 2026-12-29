@@ -1,17 +1,19 @@
 # Signed releases
 
-## Install version 0.1.1
+## Install version 0.1.2
 
-For a prebuilt Python package, use Python 3.12 or later on Linux or macOS. [Download the release](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.1) and [verify the files](#verify-a-release). In the download directory, create an isolated environment and install the wheel with the portal extra.
+For a prebuilt Python package, use Python 3.12 or later on Linux or macOS. [Download the release](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.2) and [verify the files](#verify-a-release). In the download directory, create an isolated environment and install the wheel with the portal extra.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install './pr_collector-0.1.1-py3-none-any.whl[portal]'
+python -m pip install './pr_collector-0.1.2-py3-none-any.whl[portal]'
 portal-api
 ```
 
-The console listens on [loopback](http://127.0.0.1:8080/). Use a private working directory and read the one-time secret from `.portal/bootstrap.secret` in a second terminal. For the collector alone, omit `[portal]`. Additional extras are `mcp` and `pgvector`. The [PyPI release](https://pypi.org/project/pr-collector/0.1.1/) has the same wheel and source hashes. Install it with `python -m pip install 'pr-collector[portal]==0.1.1'`.
+The console listens on [loopback](http://127.0.0.1:8080/). Use a private working directory and read the one-time secret from `.portal/bootstrap.secret` in a second terminal. For the collector alone, omit `[portal]`. Additional extras are `mcp` and `pgvector`. The [PyPI release](https://pypi.org/project/pr-collector/0.1.2/) has the same wheel and source hashes. Install it with `python -m pip install 'pr-collector[portal]==0.1.2'`.
+
+Before upgrading S3 deployments, [update index permissions](performance.md). The 0.1.2 image uses Alpine with musl. Rebuild any custom native extensions against musl and use `/bin/sh` for shell commands. The service retains UID and GID 10001 and the same volume paths.
 
 For a prebuilt container, use Docker on Linux or Docker Desktop. The [published image](https://github.com/users/the-peretz/packages/container/package/pr-history-collector) supports anonymous pulls on Linux AMD64 and ARM64. Run this in a terminal and leave it open while exploring.
 
@@ -19,7 +21,7 @@ For a prebuilt container, use Docker on Linux or Docker Desktop. The [published 
 docker run --rm --name pr-history-portal -p 127.0.0.1:8080:8080 \
   -e PORTAL_HOST=0.0.0.0 -e PORTAL_STATE_DIR=/state/private -e DATA_DIR=/history/private \
   -v prhc-state:/state -v prhc-history:/history \
-  ghcr.io/the-peretz/pr-history-collector:0.1.1
+  ghcr.io/the-peretz/pr-history-collector:0.1.2
 ```
 
 In a second private terminal, run `docker exec pr-history-portal cat /state/private/bootstrap.secret` to get the one-time secret. Create the administrator at [the console](http://127.0.0.1:8080/). Stop the container with Ctrl+C. The two named volumes retain the account and collected history. [Docker Compose](../deploy/docker/README.md) also supports building from the checkout.
@@ -43,7 +45,7 @@ Use a fresh directory, a recent authenticated GitHub CLI, Docker with Buildx, an
 ```bash
 set -euo pipefail
 repo=the-peretz/PR-History-Collector
-version=0.1.1
+version=0.1.2
 sha=$(gh api "repos/$repo/git/ref/tags/v$version" --jq .object.sha)
 echo "$sha"
 ```
@@ -59,7 +61,7 @@ verify() {
 }
 verify SHA256SUMS
 sha256sum -c SHA256SUMS
-for file in *.whl *.tar.gz *.zip; do verify "$file"; done
+for file in *.whl *.tar.gz *.zip python.cdx.json; do verify "$file"; done
 image=ghcr.io/the-peretz/pr-history-collector
 docker buildx imagetools inspect "$image:$version"
 digest=$(docker buildx imagetools inspect "$image:$version" | awk '$1 == "Digest:" {print $2}')
@@ -70,7 +72,7 @@ Confirm both Linux architectures are listed. Pin deployments to the verified dig
 
 ### Verify software inventories
 
-Releases after 0.1.1 include `python.cdx.json` in the signed checksum list. This CycloneDX 1.5 inventory covers locked Python dependencies with all extras and excludes the development group. Your installer may resolve different versions. Each Linux architecture also has an SPDX inventory signed against the same image index digest. Continue in the verification shell above.
+Releases from 0.1.2 onward include `python.cdx.json` in the signed checksum list. This CycloneDX 1.5 inventory covers locked Python dependencies with all extras and excludes the development group. Your installer may resolve different versions. Each Linux architecture also has an SPDX inventory signed against the same image index digest. Continue in the verification shell above.
 
 ```bash
 verify python.cdx.json

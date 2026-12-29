@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.1.2](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.2) — 2026-12-29
+
+- Move both container platforms to a patched Python 3.12 Alpine base. Custom native extensions need musl compatibility.
+- Add accessible descriptions to social cards and explain how to repeat the offline demo safely.
 
 - Browse stored runs in pages, reuse scoped cost summaries and look up indexed PRs directly. [Update S3 permissions](docs/performance.md) before upgrading.
 - Follow a synthetic portal walkthrough, set up a GitHub App, skip navigation by keyboard and track collection progress.
 - Check model service connectivity, inspect rule evidence and download approved guidance for coding assistants.
-- Audit dependencies and published containers weekly. Future releases include signed inventories and check both image platforms before tagging.
+- Audit dependencies and published containers weekly. Releases now include signed inventories and check both image platforms before tagging.
 
 ## [0.1.1](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.1) — 2026-12-27
 

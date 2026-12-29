@@ -27,13 +27,13 @@ Choose [PyPI](https://pypi.org/project/pr-collector/) for Python 3.12+ on Linux 
 
 | Install | Command |
 | --- | --- |
-| Python CLI in a virtual environment | `python -m pip install pr-collector==0.1.1` |
-| Python with the web console | `python -m pip install 'pr-collector[portal]==0.1.1'` |
-| Container image | `docker pull ghcr.io/the-peretz/pr-history-collector:0.1.1` |
+| Python CLI in a virtual environment | `python -m pip install pr-collector==0.1.2` |
+| Python with the web console | `python -m pip install 'pr-collector[portal]==0.1.2'` |
+| Container image | `docker pull ghcr.io/the-peretz/pr-history-collector:0.1.2` |
 
 Follow the [distribution guide](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/distribution.md) to verify signatures, start the portal or configure persistent volumes.
 
-The commands above install 0.1.1. The checkout includes [unreleased changes](https://github.com/the-peretz/PR-History-Collector/blob/main/CHANGELOG.md#unreleased) to the portal, archive lookups and release checks.
+For upgrades, [apply the new S3 index permissions](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/performance.md) before switching readers or collectors. The 0.1.2 container uses Alpine Linux and musl. Rebuild any custom native extensions for that runtime.
 
 ## Try the examples without credentials
 
