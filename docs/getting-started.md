@@ -2,7 +2,9 @@
 
 ## Through the browser
 
-Start with [portal setup](../README.md#run-the-private-portal). You can explore the console before connecting GitHub.
+Start with [portal setup](../README.md#run-the-private-portal). After signing in, choose **Try demo** on **Overview**. Read three sample reviews, simulate approval and check the suggested test for the next PR. Exit to discard the exercise. It needs no GitHub or model credentials.
+
+For a real repository, administrators can choose **Set up GitHub App** on **Overview** to follow the setup guide in **Providers**.
 
 1. Install a GitHub App on a single repository you can archive. Use the read permissions listed below and [mount the private key](../deploy/docker/README.md#mount-the-github-app-key).
 2. In **Providers**, confirm that the key is present. Save the App ID, installation ID and history window. Leave the model and search providers disabled.
@@ -12,6 +14,10 @@ Start with [portal setup](../README.md#run-the-private-portal). You can explore 
 ```sh
 docker compose exec -T portal sh -c 'find /history/private/prs -name "*.json" | head'
 ```
+
+On **Runs**, expand an active collection to see progress after the first page. A fresh backfill can estimate time remaining. For older jobs, browse the pages under **Stored runs**.
+
+When you enable [mining](providers.md#mine-and-approve-review-rules), open **Rules** and compare the supporting PRs with the proposed guidance. Confidence and support are clues for review. Verify each rule yourself before approving. [Download approved guidance](development/portal-api.md#interpreting-results) and inspect it before adding it to a repository.
 
 Compose keeps history in a named volume. The following standalone CLI path has its own storage and configuration.
 
