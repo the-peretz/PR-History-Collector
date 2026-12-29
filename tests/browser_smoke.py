@@ -1,6 +1,7 @@
 """Standalone browser smoke test. Requires Chrome and Playwright."""
 
 import os
+import json
 import secrets
 import socket
 import tempfile
@@ -16,6 +17,11 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
         if key.startswith(("PORTAL_", "GITHUB_", "AI_", "OIDC_", "STORAGE_", "S3_", "KB_", "AWS_", "INGESTION_")):
             del os.environ[key]
     os.environ.update(PORTAL_STATE_DIR=tmp, DATA_DIR=tmp + "/data")
+    archives = Path(tmp, "data", "_runs")
+    archives.mkdir(parents=True, mode=0o700)
+    archives.parent.chmod(0o700)
+    for n in range(101):
+        (archives / f"example-{n:03}.json").write_text(json.dumps({"repos": ["example/widgets"]}))
     sock.bind(("127.0.0.1", 0))
     sock.listen()
     app = create_app(lambda *args: True)
@@ -45,6 +51,12 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
                 for key in ["repositories", "runs", "rules", "costs", "audit", "providers", "help", "overview"]:
                     page.click('nav a[href="#' + key + '"]')
                     page.wait_for_selector("#" + key, state="visible")
+                    if key == "runs":
+                        page.get_by_role("button", name="Older runs").click(timeout=3000)
+                        page.locator("#records details").first.wait_for()
+                        assert page.locator("#records details").count() == 1
+                        page.get_by_role("button", name="Newer runs").click()
+                        page.locator("#records details").nth(99).wait_for()
                     if key == "audit":
                         page.locator("#events").get_by_text("save repository", exact=False).first.wait_for()
                     if key == "costs":

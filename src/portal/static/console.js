@@ -394,9 +394,9 @@ async function report(selector, path, render) {
   }
 }
 
-function showRecords() {
-  return report("#records", "stored-runs", (container, rows) => {
-    for (const run of rows) {
+function showRecords(offset = 0) {
+  return report("#records", "stored-runs?limit=101&offset=" + offset, (container, rows) => {
+    for (const run of rows.slice(0, 100)) {
       const item = node("details", "");
       const summary = node("summary", "", "row");
       summary.append(node("strong", run.kind), node("span", run.repos.join(", "), "name"),
@@ -409,6 +409,13 @@ function showRecords() {
         node("small", "Estimate " + usd(run.est_cost_usd) + " · " + (run.cost_basis || "No pricing basis")));
       for (const [key, value] of Object.entries(run.counts)) item.append(node("small", key + " · " + value));
       container.append(item);
+    }
+    if (offset > 0 || rows.length > 100) {
+      const pager = node("div", "", "row");
+      if (offset > 0) pager.append(button("Newer runs", () => showRecords(offset - 100)));
+      pager.append(node("small", "Page " + (offset / 100 + 1)));
+      if (rows.length > 100) pager.append(button("Older runs", () => showRecords(offset + 100)));
+      container.append(pager);
     }
   });
 }

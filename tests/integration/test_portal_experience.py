@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+import boto3
 import httpx
 from fastapi.testclient import TestClient
 
@@ -54,7 +55,7 @@ def test_probe(state, monkeypatch):
         assert client.post("/api/probes/other").status_code == 404
         monkeypatch.setenv("AWS_REGION", "us-east-1")
         aws = Mock()
-        monkeypatch.setattr("boto3.client", aws)
+        monkeypatch.setattr(boto3, "client", aws)
         assert client.post("/api/probes/bedrock").is_success
         aws.return_value.list_foundation_models.assert_called_once()
         aws.return_value.list_foundation_models.side_effect = RuntimeError("sensitive-body")
@@ -62,3 +63,32 @@ def test_probe(state, monkeypatch):
         assert result.status_code == 502 and "sensitive-body" not in result.text
         monkeypatch.setenv("PORTAL_RUNNER", "kubernetes")
         assert client.post(url).status_code == 409
+
+
+def test_progress_is_scoped_to_the_running_portal_job(state, monkeypatch):
+    import sqlite3
+
+    from collector.progress import publish
+
+    monkeypatch.setenv("REPOS", REPO)
+    job = "history-" + "f" * 32
+    monkeypatch.setenv("JOB_NAME", job)
+    monkeypatch.setenv("TRIGGER", "portal")
+    with TestClient(create_app()) as client:
+        bootstrap(client, state)
+        with sqlite3.connect(state / "portal.db") as db:
+            db.execute(
+                "INSERT INTO runs(repo,action,status,started,job_name) VALUES(?, 'backfill','running',100,?)",
+                (REPO, job),
+            )
+        store = History.from_env().store
+        publish(store, "example/other", 7, 4, 30)
+        assert "progress" not in client.get("/api/runs").json()[0]
+        publish(store, REPO, 7, 4, 30)
+        progress = client.get("/api/runs").json()[0]["progress"]
+        assert (progress["scanned"], progress["saved"], progress["total"]) == (7, 4, 30)
+        with sqlite3.connect(state / "portal.db") as db:
+            db.execute("UPDATE runs SET status='succeeded'")
+            db.execute("UPDATE sessions SET role='reader'")
+        assert "progress" not in client.get("/api/runs").json()[0]
+        assert client.post("/api/probes/gateway").status_code == 403
