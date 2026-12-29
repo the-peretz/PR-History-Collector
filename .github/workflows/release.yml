@@ -165,10 +165,10 @@ jobs:
           for arch in amd64 arm64; do
             trivy=("$RUNNER_TEMP"/trivy image --image-src remote --platform "linux/$arch" --scanners vuln)
             "${trivy[@]}" --severity HIGH,CRITICAL --format json --output report.json "$IMAGE@$digest"
-            jq -r '.Results[]?.Vulnerabilities[]? | [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' report.json
             jq -r --arg arch "$arch" '
-              [.Results[]?.Vulnerabilities[]?.Severity] |
-              "- linux/\($arch) HIGH \(map(select(. == "HIGH")) | length), CRITICAL \(map(select(. == "CRITICAL")) | length)"
+              [.Results[]?.Vulnerabilities[]?] |
+              (map(select((.FixedVersion // "") != "")) | length) as $fixed |
+              "- linux/\($arch) HIGH \(map(select(.Severity == "HIGH")) | length), CRITICAL \(map(select(.Severity == "CRITICAL")) | length), with fix \($fixed), without fix \(length - $fixed)"
             ' report.json >> "$GITHUB_STEP_SUMMARY"
             count=$(jq -e '[.Results[].Vulnerabilities[]?] | length' report.json)
             findings=$((findings + count))

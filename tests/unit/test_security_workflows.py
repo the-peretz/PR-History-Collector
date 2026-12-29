@@ -43,6 +43,10 @@ def test_both_platforms_scanned_by_digest(name):
     assert '"$IMAGE@$digest"' in script
     assert "HIGH,CRITICAL" in script and "GITHUB_STEP_SUMMARY" in script
     assert "if (( findings > 0 )); then exit 1" in script
+    forbidden = ("VulnerabilityID", "PkgName", "InstalledVersion", "@tsv", "--ignore-unfixed")
+    assert all(field not in script for field in forbidden)
+    assert ".FixedVersion" in script and "with fix" in script
+    assert "[.Results[].Vulnerabilities[]?] | length" in script
     if name == "security":
         assert 'imagetools inspect "$IMAGE:latest"' in script
     else:
@@ -52,3 +56,14 @@ def test_both_platforms_scanned_by_digest(name):
         signed = [s["with"] for s in steps if "sbom-path" in s.get("with", {})]
         assert {s["sbom-path"] for s in signed} == {"amd64.spdx.json", "arm64.spdx.json"}
         assert all(s["subject-digest"] == scan["env"]["digest"] for s in signed)
+
+
+@pytest.mark.parametrize("name", ["security", "ci"])
+@pytest.mark.parametrize("command", ["gitleaks git --redact", "pip-audit=="])
+def test_source_checks_fail_privately(name, command):
+    scripts = [s.get("run", "") for job in workflow(name)["jobs"].values() for s in job["steps"]]
+    script = next(s for s in scripts if command in s)
+    scan = next(line for line in script.splitlines() if command in line)
+    assert scan.endswith(">/dev/null 2>&1 || {")
+    assert '>> "$GITHUB_STEP_SUMMARY"' in script
+    assert "status=$?" in script and 'exit "$status"' in script

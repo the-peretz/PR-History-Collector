@@ -24,4 +24,13 @@
 
 - [x] Enable repository Dependabot alerts and CodeQL default setup via GitHub API. Confirm status.
 
-- [ ] Run scheduled checks manually once merged and triage findings. No production secrets or publishing a new version during verification.
+- [x] Run scheduled checks manually once merged and triage findings. No production secrets or publishing a new version during verification.
+
+### Follow-up — Security reporting
+
+The first manual run completed and its results were triaged privately.
+Keep [reporting guidance](../../../SECURITY.md) in effect for automation.
+
+- [x] Test that reports preserve failures without printing package or finding details.
+- [x] Show aggregate counts for each image platform. Document how maintainers can reproduce a scan in private.
+- [x] Check the workflows with actionlint and focused tests.

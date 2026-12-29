@@ -57,7 +57,13 @@ jobs:
           unzip "$tf" terraform -d tools
 
       - run: actionlint
-      - run: gitleaks git --redact --no-banner .
+      - name: Check history for secrets
+        run: |
+          gitleaks git --redact --no-banner . >/dev/null 2>&1 || {
+            status=$?
+            echo "Gitleaks failed. See docs/distribution.md for private triage." >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          }
       - run: uv sync --locked --all-extras --python 3.12
       - run: uv run --offline --frozen --all-extras ruff check src tests
       - run: uv run --offline --frozen --all-extras pytest -q
@@ -69,7 +75,11 @@ jobs:
       - name: Audit locked runtime dependencies for this platform
         run: |
           uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes > "$RUNNER_TEMP/runtime.txt"
-          uvx --python 3.12 pip-audit==2.10.0 --disable-pip --no-deps -r "$RUNNER_TEMP/runtime.txt"
+          uvx --python 3.12 pip-audit==2.10.0 --disable-pip --no-deps -r "$RUNNER_TEMP/runtime.txt" >/dev/null 2>&1 || {
+            status=$?
+            echo "pip-audit failed. See docs/distribution.md for private triage." >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          }
       - name: Check chart
         run: |
           helm lint deploy/helm/pr-history-collector

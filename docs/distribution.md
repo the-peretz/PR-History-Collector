@@ -87,7 +87,15 @@ Check for both `linux/amd64` and `linux/arm64` in the names. Stop deployment if 
 
 Every Monday at 05:17 UTC, **Security checks** scans Git history with Gitleaks, audits locked dependencies including development tools on Linux with pip-audit, and resolves the published `latest` tag once to scan both platforms by digest. Run `gh workflow run security.yml --ref main` to repeat these read-only checks.
 
-Review the run summary for HIGH and CRITICAL counts and the logs for package versions, vulnerability IDs and available fixes. Trivy findings at either severity block image tagging, including on retries. The release files may already be public because the asset job runs independently. Update the affected lock or base image, retest and issue a new version if files were published. For exposed credentials, revoke and rotate them immediately and follow the private reporting process in [SECURITY.md](../SECURITY.md). For scanner or registry outages, rerun the failed checks after recovery.
+The run summary lists HIGH and CRITICAL counts per platform and how many findings have a listed fix. Either severity blocks image tagging, even without a fix or on retry. The release files may already be public because the asset job runs independently. Update the affected lock or base image, retest and issue a new version if files were published. For exposed credentials, revoke and rotate them immediately and follow the private reporting process in [SECURITY.md](../SECURITY.md). For scanner or registry outages, rerun the failed checks after recovery.
+
+### Private triage
+
+Use a private terminal at the failed run's commit. Keep scanner reports out of public logs, issues and pull requests. Follow [SECURITY.md](../SECURITY.md) to report findings privately.
+
+- For Trivy, copy the image reference including its digest from the summary. Run `trivy image --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL IMAGE@sha256:DIGEST` with that reference and repeat for `linux/arm64`.
+- For Gitleaks, use a full clone and run `gitleaks git --redact --no-banner .`.
+- For pip-audit, set `RUNNER_TEMP` to a private temporary directory and repeat the failed workflow's `uv export` and `uvx` commands on Linux. Keep the requirements file redirection and omit the output suppression and failure handler from the audit command. CI checks runtime dependencies and the scheduled workflow includes development tools.
 
 ## Enable PyPI
 
