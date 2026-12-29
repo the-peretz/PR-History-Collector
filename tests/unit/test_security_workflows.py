@@ -1,4 +1,8 @@
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -67,3 +71,50 @@ def test_source_checks_fail_privately(name, command):
     assert scan.endswith(">/dev/null 2>&1 || {")
     assert '>> "$GITHUB_STEP_SUMMARY"' in script
     assert "status=$?" in script and 'exit "$status"' in script
+
+
+@pytest.mark.skipif(not shutil.which("jq") or not shutil.which("bash"), reason="requires jq and bash")
+@pytest.mark.parametrize("name", ["security", "release"])
+@pytest.mark.parametrize("severity", ["", "HIGH", "CRITICAL"])
+def test_trivy_output_and_gate(name, severity, tmp_path):
+    steps = workflow(name)["jobs"]["image"]["steps"]
+    script = next(s["run"] for s in steps if "trivy image" in s.get("run", ""))
+    # Exercise the actual scan loop without downloading tools or resolving an image.
+    script = script[script.index('echo "### Trivy') :]
+    stub = tmp_path / "trivy"
+    stub.write_text("""#!/bin/bash
+echo private-package >&2
+if [[ "$*" == *spdx-json* ]]; then
+  echo '{"name":"inventory"}'
+else
+  echo "$REPORT" > report.json
+fi
+""")
+    stub.chmod(0o700)
+    vuln = {"Severity": severity, "PkgName": "private-package", "VulnerabilityID": "private-id"}
+    if severity == "CRITICAL":
+        vuln["FixedVersion"] = "private-version"
+    summary = tmp_path / "summary"
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "IMAGE": "test",
+            "digest": "sha256:test",
+            "REPORT": json.dumps({"Results": [{"Vulnerabilities": [vuln] if severity else []}]}),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == int(bool(severity))
+    output = summary.read_text()
+    assert "private-" not in result.stdout + result.stderr + output
+    high, critical = int(severity == "HIGH"), int(severity == "CRITICAL")
+    for arch in ("amd64", "arm64"):
+        assert f"linux/{arch} HIGH {high}, CRITICAL {critical}, with fix {critical}, without fix {high}" in output
+        if name == "release":
+            assert json.loads((tmp_path / f"{arch}.spdx.json").read_text())["name"] == f"inventory linux/{arch}"

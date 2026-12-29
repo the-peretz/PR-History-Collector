@@ -164,7 +164,7 @@ jobs:
           findings=0
           for arch in amd64 arm64; do
             trivy=("$RUNNER_TEMP"/trivy image --image-src remote --platform "linux/$arch" --scanners vuln)
-            "${trivy[@]}" --severity HIGH,CRITICAL --format json --output report.json "$IMAGE@$digest"
+            "${trivy[@]}" --severity HIGH,CRITICAL --format json --output report.json "$IMAGE@$digest" >/dev/null 2>&1
             jq -r --arg arch "$arch" '
               [.Results[]?.Vulnerabilities[]?] |
               (map(select((.FixedVersion // "") != "")) | length) as $fixed |
@@ -172,7 +172,7 @@ jobs:
             ' report.json >> "$GITHUB_STEP_SUMMARY"
             count=$(jq -e '[.Results[].Vulnerabilities[]?] | length' report.json)
             findings=$((findings + count))
-            "${trivy[@]}" --format spdx-json "$IMAGE@$digest" |
+            "${trivy[@]}" --format spdx-json "$IMAGE@$digest" 2>/dev/null |
               jq --arg arch "$arch" '.name += " linux/" + $arch' > "$arch.spdx.json"
           done
           if (( findings > 0 )); then exit 1; fi
