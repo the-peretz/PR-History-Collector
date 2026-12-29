@@ -141,9 +141,11 @@ and 503 for storage failures.
 | GET /api/runs | Latest 100 configured-repository runs, newest first |
 | GET /api/runs/{id} | One portal job, limited to configured repositories |
 | POST /api/runs | `{repo,action}` returns HTTP 202 and the initial run. Optional `confirm_repo` must match the canonical repository name if supplied |
-| GET /api/stored-runs | Up to `limit` stored records, newest first, with undated records last |
+| GET /api/stored-runs?offset=0&limit=100 | Skip `offset` records and return up to `limit` (1–500), newest first, with undated records last |
 | GET /api/stored-runs/{run_id} | One scoped stored record by string ID |
 | GET /api/audit | Admin only. Up to `limit` recent events with Unix time, actor, login source, action, repository and details |
+| POST /api/probes/{provider} | Administrator with CSRF token. Use `gateway` or `bedrock` and no body. Returns `{message}` |
+| GET /api/repos/{owner}/{name}/rules/export/{target}?rules_hash=HASH | Download approved guidance as `agents`, `claude` or `cursor`. A stale hash or missing approval returns 409 |
 | GET /api/rules | Verified rule documents. Optional `repo=owner/name` and `approved_only=true` filters |
 | GET /api/costs?breakdown=true | USD estimates grouped in `by_repo`, `by_month` (UTC), `by_kind` and `by_basis`, plus `total`, `estimated_usd` for managed embeddings and `unpriced_runs` |
 | GET /api/costs | `{estimated_usd}` sums available managed embedding estimates from stored runs wholly within configured repositories. Null when unavailable. Excludes model calls and other charges |
@@ -154,8 +156,10 @@ Both list endpoints supporting `limit` accept 1–500 and default to 100.
 Stored records under `_runs/` must name at least one repository and all
 must be configured. Responses include ID, repositories, action kind, status,
 trigger, job name, timestamps, token counts, numeric counters and cost fields.
-Raw errors and arbitrary extra fields are omitted. Each report scans run
-records, so large archives incur additional storage requests. Shared costs
+Raw errors and arbitrary extra fields are omitted. The first report scans records.
+Pages, costs and repository details reuse the [temporary index](../performance.md)
+for up to 60 seconds, or five seconds during active jobs. New arrivals may
+shift page boundaries. Shared costs
 are divided equally across distinct repositories. Missing estimates and
 running jobs count as unpriced. Totals are null if no estimate is available.
 
@@ -270,3 +274,24 @@ and schedules for urgent revocations. Repair storage access, use **Retry
 publication** in the console or restart the portal and verify MCP's
 `list_repos` before resuming. Restore the authoritative database before
 starting a replacement portal to avoid overwriting the snapshot.
+
+## Interpreting results
+
+Running collection and backfill rows in `GET /api/runs` may include
+`progress` with `scanned`, `saved`, `total`, `elapsed` and `eta`. Times are in
+seconds. The collector writes a snapshot after each page under
+`_runs/progress/{job_name}.json`. Only fresh backfills can estimate remaining
+time from the observed rate. Treat null as unknown and use the job status
+to determine completion.
+
+The connection checks use the portal process credentials. Gateway checks
+require a successful GET to the configured base URL plus `/models`. Bedrock
+checks require `AWS_REGION` and `bedrock:ListFoundationModels`. Listing may
+be denied even if inference works. Neither check invokes a model or verifies
+embedding dimensions. Kubernetes mode returns 409 because worker credentials
+may differ.
+
+Review the evidence before approving a rules hash. Even approved text can
+contain unsafe instructions. Inspect the download, then merge selected lines
+into your existing `AGENTS.md` or `CLAUDE.md`, or place a reviewed
+`review.mdc` under `.cursor/rules/`. The server never edits your checkout.

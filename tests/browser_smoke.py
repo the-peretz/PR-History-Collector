@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
     archives.mkdir(parents=True, mode=0o700)
     archives.parent.chmod(0o700)
     for n in range(101):
-        (archives / f"example-{n:03}.json").write_text(json.dumps({"repos": ["example/widgets"]}))
+        (archives / f"example-{n:03}.json").write_text(json.dumps({"repos": ["example/widgets"], "kind": "index"}))
     sock.bind(("127.0.0.1", 0))
     sock.listen()
     app = create_app(lambda *args: True)
