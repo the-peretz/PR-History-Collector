@@ -8,6 +8,14 @@
 
 If checks fail, stop the new writers, reconcile any dispatched remote jobs and restore the matching old version, configuration and snapshots together. Restoring local files cannot cancel external work or reverse charges.
 
+## Upgrading an indexed archive
+
+Apply the [S3 permissions and index recovery instructions](performance.md)
+before switching readers or workers. Keep the canonical PRs and derived
+index from the same snapshot. For partial restores or imports, invalidate
+the affected archive index while writers are stopped. Restart the portal
+to discard its temporary reporting database.
+
 ## Legacy CI comments and rules
 
 During a producer transition set `LEGACY_CI_FIX_MARKER_PREFIX` on the collector

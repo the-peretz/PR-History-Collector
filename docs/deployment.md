@@ -23,3 +23,25 @@ helm template demo deploy/helm/pr-history-collector > /dev/null
 ```
 
 For Terraform run the [offline checks](../deploy/terraform/aws/README.md#offline-checks). Rendering and mock tests leave live permissions, storage behavior, model access and billing unverified. Review those in an authorized isolated environment before enabling paid jobs.
+
+## Readiness checks before 1.0
+
+Use an isolated installation and a disposable repository with known merged
+PRs. Record the candidate image digest, configuration version, operator,
+date, outcome and recovery time privately. Keep private content, identities,
+provider responses and credentials out of public issues. Mark skipped rows
+as unverified. Set spending limits and authorize any paid checks separately.
+
+| Check | Evidence required |
+| --- | --- |
+| GitHub App | Collect known PRs with a read-only installation. Confirm identifiers, redaction and counts. Repeat without changes, then merge one fixture PR and verify exactly one new record. |
+| Archive | Exercise filesystem and S3 separately. Check an old record before and after recollection, interrupt a backfill, resume it and compare PR numbers and counts against the fixture. Verify the [index permissions](performance.md) before upgrading. |
+| Model providers | For each supported deployment of Bedrock and the gateway, mine synthetic examples and embed a test document. Verify the vector length against the configured index, retrieve the fixture, and compare the observed usage with the test budget. A model listing alone cannot pass this check. |
+| Review | Confirm readers cannot approve, unapproved guidance stays out of exports and MCP, and an administrator can approve a reviewed hash. Replace the candidate and check that stale downloads fail. |
+| Sign-in | With the configured OIDC issuer, sign in as a reader, an administrator and an unassigned test user. Verify write access only for the administrator, rejection of the unassigned user and invalidation on logout. |
+| Cluster | Check private ingress and worker identity. Restart the portal with a job in progress, reconcile it with the cluster and verify one terminal result and no duplicate job. Confirm schedules and the shared registry still honor repository scope. |
+| Upgrade and rollback | Follow the [migration procedure](migration.md) on a restored backup. Compare repository scope, checkpoints, known records and approval hashes. Restore the previous image and matching snapshots and repeat the comparison before enabling schedules. |
+
+Stop the trial on unexpected access, data loss, duplicate writes or excess
+spend. Disable schedules, reconcile external jobs and remove disposable
+resources after the trial. Retain only sanitized evidence for the release review.
