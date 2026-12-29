@@ -44,9 +44,14 @@ def test_probe(state, monkeypatch):
         assert client.post(url, headers={"X-CSRF-Token": ""}).status_code == 403
         assert client.post(url).status_code == 422
         monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
-        monkeypatch.setenv("GATEWAY_API_KEY", "example-only")
         send = Mock(return_value=httpx.Response(302, headers={"Location": "https://other.example.org"}))
         monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+        monkeypatch.delenv("GATEWAY_API_KEY", raising=False)
+        monkeypatch.delenv("GATEWAY_API_KEY_FILE", raising=False)
+        missing = client.post(url)
+        assert missing.status_code == 422 and "GATEWAY_API_KEY" in missing.json()["detail"]
+        send.assert_not_called()
+        monkeypatch.setenv("GATEWAY_API_KEY", "example-only")
         assert client.post(url).status_code == 502
         send.assert_called_once()
         assert str(send.call_args.args[0].url) == "https://gateway.example.org/v1/models"
