@@ -18,6 +18,10 @@
 
 - [ ] Modify src/core/history.py, src/mcp_server/server.py and src/collector/storage.py. Batch unresolved hits in one listing, maintain a PR number to year lookup for new writes and incremental counts. Validate pointers and use the existing path for legacy data. Keep shared registry authorization checks.
 
-- [ ] Update src/portal/reports.py and src/portal/api.py with a scoped, bounded index of display-safe run summaries and precomputed aggregates. Use indexed latest-first pages with offset plus limit. Reuse unchanged data, refresh after updates and document freshness, failure behavior and rebuild in docs/performance.md. No cross-scope totals.
+- [ ] Verify indexed five-hit lookups on local and paginated storage use zero listings and at most 10 point reads for a static scope. Test interrupted writes, duplicate collection and recovery. Serialize counts under the collector lease and invalidate incomplete counts before writing, with a legacy rescan for repair. Run the focused performance tests and commit as Index history by PR number.
+
+### Task 2 — Scoped reporting
+
+- [ ] Update src/portal/reports.py and src/portal/api.py with a scoped, bounded index of display-safe run summaries and precomputed aggregates. Use indexed latest-first pages with offset plus limit. Reuse unchanged data, refresh after updates and document freshness, failure behavior and rebuild in docs/performance.md. No cross-scope totals. For 10,000 runs require zero backing-store reads or key visits on repeat requests within the freshness interval, on both storage backends. Publish complete snapshots atomically under a lock. Rebuild failed updates and ensure running records refresh.
 
 - [ ] Run `uv run --offline --frozen --all-extras pytest -q tests/unit/test_archive_performance.py tests/unit/test_mcp.py tests/integration/test_portal_api.py`. Expect passing tests and bounded warm reads. Commit as Improve archive lookups and reporting.
