@@ -50,6 +50,7 @@
   </div>
 </section>
 <div id="shell" hidden>
+  <a id="skip" href="#title">Skip to content</a>
   <aside>
     <div class="logo"><svg aria-hidden="true"><use href="#brand"/></svg>PR History<br>Collector</div>
     <nav aria-label="Main">
@@ -78,6 +79,13 @@
         <article><span>Active runs</span><strong id="active"></strong><small id="completed"></small></article>
         <article><span>Embedding estimate</span><strong id="cost"></strong><small>Managed ingestion · <a href="#costs">Breakdown</a></small></article>
       </div>
+      <article class="row intro">
+        <div class="name">From pull requests to review rules
+          <small>Explore a synthetic repository in your browser. No credentials or jobs required.</small>
+        </div>
+        <button id="tryDemo">Try demo</button>
+        <a id="guide" class="button" href="#providers" hidden>Set up GitHub App</a>
+      </article>
       <article class="launch">
         <h2>Start a run</h2>
         <div class="fields">
@@ -100,6 +108,30 @@
         <label class="inline"><input type="checkbox" id="approved">Approved only</label><div id="candidate"></div></article>
     </section>
     <section id="providers" hidden>
+      <article id="tools" hidden>
+        <details id="setup">
+          <summary class="row">GitHub App setup</summary>
+          <ol>
+            <li><strong>Register a GitHub App</strong>
+              <p>In GitHub developer settings, create an app with read-only access to metadata, pull requests, contents, issues, checks and commit statuses.</p></li>
+            <li><strong>Install on selected repositories</strong>
+              <p>Copy the App ID from the app settings and the installation ID from the installation URL. Enter both below and choose Save settings.</p>
+              <button id="enterIds">Enter IDs</button></li>
+            <li><strong>Mount the private key on the server</strong>
+              <p>Generate a private key in the app settings. Mount it read-only and set <code>GITHUB_PRIVATE_KEY_PEM_FILE</code> to its path. Restart the service and refresh. Never paste a key into this portal.</p></li>
+            <li><strong>Verify repository access</strong>
+              <p id="ready"></p>
+              <p>Enter owner/name and keep verification checked. After saving, choose Collect on <a href="#overview">Overview</a>.</p>
+              <button id="verifyRepo" class="primary">Add and verify repository</button></li>
+          </ol>
+        </details>
+        <h2 class="item">Test connections</h2>
+        <p>Check model listing from the portal using server settings. These checks do not invoke a model.</p>
+        <div class="grid">
+          <div><button data-probe="gateway">Test gateway</button><p id="gatewayResult" role="status"></p></div>
+          <div><button data-probe="bedrock">Test Bedrock</button><p id="bedrockResult" role="status"></p></div>
+        </div>
+      </article>
       <article><h2>Environment</h2><p>Manage these values on the server. Only credential presence is shown.</p><div id="environment"></div></article>
       <form id="options">
         <p>Only enter nonsecret values. Saved changes override environment defaults for future jobs.</p>
@@ -188,6 +220,27 @@
     <div id="problem" role="alert"></div>
     <div class="row"><button type="button" id="cancel">Cancel</button><button class="primary" type="submit">Save repository</button></div>
   </form>
+</dialog>
+<dialog id="demo" aria-labelledby="demoTitle">
+  <div class="row">
+    <span class="badge succeeded">Synthetic demo</span>
+    <button id="exitDemo">Exit demo</button>
+  </div>
+  <h2 id="demoTitle">Sample reviews · orchard/cart</h2>
+  <p>Three reviewers asked for the same change. Nothing here is saved to your account.</p>
+  <div class="item"><strong>#18 · Apply coupon</strong><small>“Test what happens when the coupon expires.”</small></div>
+  <div class="item"><strong>#24 · Redeem credit</strong><small>“Can we cover an expired credit?”</small></div>
+  <div class="item"><strong>#36 · Accept gift cards</strong><small>“Please add an expired card test.”</small></div>
+  <div class="intro">
+    <strong>Proposed rule · Testing</strong>
+    <p>Cover expired payment and discount codes with a rejection test.</p>
+    <small>Low confidence · 3 supporting PRs · #18, #24, #36</small>
+  </div>
+  <button id="simulate" class="primary">Simulate approval</button>
+  <div id="checklist" hidden>
+    <strong>Approved in demo · Next PR checklist</strong>
+    <label class="inline"><input type="checkbox">Does the test confirm that expired codes are rejected?</label>
+  </div>
 </dialog>
 </body>
 </html>

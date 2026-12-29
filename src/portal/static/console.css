@@ -167,3 +167,22 @@ dialog::backdrop { background: #091e2b99; }
 @media (max-width: 670px) {
   #chapters { grid-template-columns: repeat(2, 1fr); }
 }
+#skip {
+  position: fixed; z-index: 4; top: 12px; left: 12px; padding: 10px 16px;
+  border-radius: 8px; background: white; transform: translateY(-160%);
+}
+#skip:focus { transform: none; }
+.intro { background: #edfaf7; border: 1px solid #b8e6da; border-radius: 14px; padding: 18px; }
+#demo { width: min(560px, 94%); }
+#demo h2, #checklist label { margin-top: 14px; }
+#demo .intro { margin-block: 20px; }
+#checklist input { flex-shrink: 0; }
+#setup { padding: 0; border: 0; margin: 0; }
+#setup summary { justify-content: flex-start; font-size: 18px; font-weight: 600; }
+#setup ol { padding-inline-start: 24px; max-width: 74ch; }
+#setup li { margin-top: 20px; }
+#setup li::marker { color: var(--teal); font-weight: 700; }
+#ready, #checklist strong { color: var(--teal); }
+#quality, .exports { margin-block: 20px; }
+#quality .row, .exports .row { justify-content: flex-start; }
+#quality .row { margin-top: 12px; }
