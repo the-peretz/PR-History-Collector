@@ -10,7 +10,10 @@ uv run --frozen python examples/demo.py --output demo-history
 ```
 
 Choose a new directory under an existing parent. The command refuses to reuse
-an existing path. Expected output:
+an existing path. For a repeat run or a missing parent directory, see
+[Offline demo output](../docs/troubleshooting.md#offline-demo-output).
+
+Expected output:
 
 ```text
 sample/shop · 4 pull requests · 2 candidates · none approved

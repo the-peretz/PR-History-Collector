@@ -11,4 +11,25 @@
 | Search fails | Check the reader allowlist, model, dimensions and database access. Initialize and populate pgvector first. For managed ingestion use `pr-index --status` before considering a paid retry. |
 | No checklist | Confirm the repository is allowed, the current candidate is approved and the runner can reach MCP. Check [event filters and fallback behavior](providers.md#optional-pr-review-advisor). |
 
+## Offline demo output
+
+The [offline demo](../examples/README.md) creates only the final directory in
+`--output`. If it exits with either message below, check the path:
+
+- `demo-history already exists. Choose a new output directory.` The demo
+  stopped before writing anything. Even an empty directory counts as existing.
+  Keep the previous archive and choose an unused name.
+- `No such file or directory` with a path like `runs/demo-history` means a
+  parent is missing. Create `runs` first, not `runs/demo-history`.
+
+For example, from the repository root, with `runs/second` still unused:
+
+```sh
+mkdir -p runs
+uv run --frozen python examples/demo.py --output runs/second
+```
+
+Look for `Saved runs/second/candidates.json`. Use a different final name for
+another run so you can compare the results.
+
 Share only synthetic reproductions and scrubbed errors. Rendered Compose configuration, database URLs and request traces can reveal secrets. See [security reporting](../SECURITY.md).
