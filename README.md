@@ -1,5 +1,10 @@
 # PR History Collector
 
+[![CI](https://github.com/the-peretz/PR-History-Collector/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/the-peretz/PR-History-Collector/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/the-peretz/PR-History-Collector)](https://github.com/the-peretz/PR-History-Collector/releases/latest)
+[![PyPI](https://img.shields.io/pypi/v/pr-collector)](https://pypi.org/project/pr-collector/)
+[![Apache 2.0 license](https://img.shields.io/github/license/the-peretz/PR-History-Collector)](https://github.com/the-peretz/PR-History-Collector/blob/main/LICENSE)
+
 Archive merged GitHub pull requests and turn recurring review feedback into rules your team approves.
 
 [![Three PRs ask for a regression test. A maintainer collects the PRs, mines a rule, checks its evidence and approves it for the next review.](https://raw.githubusercontent.com/the-peretz/PR-History-Collector/main/docs/images/demo.gif)](https://github.com/the-peretz/PR-History-Collector/raw/refs/heads/main/docs/images/demo.mp4)
@@ -11,6 +16,8 @@ The silent demo uses sample data and simulated jobs in the real portal. The fina
 - **Collect history** with a GitHub App and local disk. Save PRs, reviews, comments and diffs as JSON and Markdown. Resume interrupted runs or collect new merges.
 - **Find related changes** with optional search. MCP can search up to 20 authorized repositories.
 - **Reuse review feedback** with optional AI rule mining. Check the source PRs before approving a rule. The advisor can post a nonblocking checklist on new PRs. Opt-in expanded AI review covers up to 40 changed files within patch and request limits.
+
+[Data flow diagram](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/architecture.md#data-flow) · [Roadmap](https://github.com/the-peretz/PR-History-Collector/blob/main/ROADMAP.md) · [Discussions](https://github.com/the-peretz/PR-History-Collector/discussions)
 
 [Project site](https://the-peretz.github.io/PR-History-Collector/) · [Latest release and checksums](https://github.com/the-peretz/PR-History-Collector/releases/latest) · [Apache 2.0](https://github.com/the-peretz/PR-History-Collector/blob/main/LICENSE). See [validation results and limitations](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/development/validation.md).
 
@@ -25,6 +32,8 @@ Choose [PyPI](https://pypi.org/project/pr-collector/) for Python 3.12+ on Linux 
 | Container image | `docker pull ghcr.io/the-peretz/pr-history-collector:0.1.1` |
 
 Follow the [distribution guide](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/distribution.md) to verify signatures, start the portal or configure persistent volumes.
+
+The commands above install 0.1.1. The checkout includes [unreleased changes](https://github.com/the-peretz/PR-History-Collector/blob/main/CHANGELOG.md#unreleased) to the portal, archive lookups and release checks.
 
 ## Try the examples without credentials
 
@@ -73,6 +82,10 @@ The console includes an operator handbook, [Workspace sign-in](https://github.co
 run reports and cost estimates. Enable the [shared registry](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/development/portal-api.md#sharing-active-repositories)
 to let MCP and schedules follow active repositories. Review the
 [migration guide](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/migration.md) before importing legacy rules.
+
+## Get involved
+
+Ask setup questions or propose a use case in [Discussions](https://github.com/the-peretz/PR-History-Collector/discussions). For a first contribution, try [describing the social card](https://github.com/the-peretz/PR-History-Collector/issues/6), [documenting offline demo errors](https://github.com/the-peretz/PR-History-Collector/issues/7) or [testing bot classification](https://github.com/the-peretz/PR-History-Collector/issues/8). Each issue explains how to check your change.
 
 ## Guides
 
