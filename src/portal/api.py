@@ -15,7 +15,7 @@ from core.history import History
 from providers.storage import make_store
 from rules_miner.rules_store import approve_rules
 
-from . import billing
+from . import billing, exports, probes
 from .auth import Auth, Input, admin, require
 from .jobs import COMMANDS, enqueue, local_runner
 from .kubernetes import KubernetesRunner
@@ -302,6 +302,17 @@ def create_app(runner=None):
         with state.connect() as db:
             audit(db, user, "approve rules", repo, body.rules_hash)
         return {"approved": True}
+
+    @app.post("/api/probes/{provider}", dependencies=[Depends(admin)])
+    def probe(provider: str):
+        return probes.check(provider)
+
+    @app.get("/api/repos/{owner}/{name}/rules/export/{target}", dependencies=[Depends(require)])
+    def export_rules(owner: str, name: str, target: str, rules_hash: str):
+        with state.connect() as db:
+            repo = configured(db, f"{owner}/{name}")["repo"]
+        with history_for([repo]) as history:
+            return exports.download(history, repo, target, rules_hash)
 
     @app.get("/api/costs", dependencies=[Depends(require)])
     def costs(breakdown_requested: bool = Query(False, alias="breakdown")):
