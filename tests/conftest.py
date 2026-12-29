@@ -94,6 +94,15 @@ class RecordingS3:
         self.etags[kwargs["Key"]] = f'"e{self._n}"'
         return {"ETag": self.etags[kwargs["Key"]]}
 
+    def get_paginator(self, operation):
+        assert operation == "list_objects_v2"
+        return self
+
+    def paginate(self, Bucket, Prefix):
+        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+        for start in range(0, len(keys), 1000):
+            yield {"Contents": [{"Key": key} for key in keys[start : start + 1000]]}
+
     def get_object(self, Bucket, Key):
         if Key not in self.objects:
             raise self.exceptions.NoSuchKey(Key)

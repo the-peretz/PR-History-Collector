@@ -12,7 +12,7 @@ locals {
   # Workers may publish candidates but cannot write approval hashes.
   access = {
     portal = {
-      read   = concat(local.review_files, [local.approval, local.lock, "_runs/*"])
+      read   = concat(local.review_files, [local.approval, local.lock, "_runs/*", "_index/archive/org=*/repo=*/count.json"])
       write  = ["${local.rules}/rules.json", local.approval, local.lock, local.registry]
       delete = [local.lock]
     }
@@ -22,7 +22,7 @@ locals {
       delete = [local.lock, "_checkpoints/_collector.lock"]
     }
     mcp = {
-      read   = concat(local.review_files, [local.registry, local.approval, "prs/*"])
+      read   = concat(local.review_files, [local.registry, local.approval, "prs/*", "_index/archive/org=*/repo=*/*.json"])
       write  = []
       delete = []
     }

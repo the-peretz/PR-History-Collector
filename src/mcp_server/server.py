@@ -109,13 +109,12 @@ def make_tool_impls(history: History, lookup=None):
 
     def similar_records(repo, title, paths, count):
         query = f"{title}\nFiles changed: {', '.join(paths)}"
-        for hit in hits(repo, query, 20):
-            record = history.record(repo, hit["pr_number"])
-            if record is not None:
-                yield record, hit["score"]
-                count -= 1
-                if not count:
-                    break
+        scores = {hit["pr_number"]: hit["score"] for hit in hits(repo, query, 20)}
+        for record in history.records_by_number(repo, scores):
+            yield record, scores[record["number"]]
+            count -= 1
+            if not count:
+                break
 
     def get_similar_prs(title: str, files_changed: list[str], repo: str) -> list[dict]:
         """Find up to five similar PRs. The combined title and file query must fit in 4,096 characters."""

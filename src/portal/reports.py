@@ -10,10 +10,7 @@ from rules_miner.rules_store import _verified, approved_rules
 
 
 def pr_count(history, repo):
-    owner, name = history.require(repo).split("/")
-    prefix = f"prs/org={owner}/repo={name}/"
-    pattern = re.compile(re.escape(prefix) + r"year=[0-9]{4}/([1-9][0-9]{0,18})\.json")
-    return len({match[1] for key in history.store.iter_keys(prefix) if (match := pattern.fullmatch(key))})
+    return history.count(repo)
 
 
 def candidate(history, repo):
