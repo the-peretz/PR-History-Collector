@@ -13,7 +13,7 @@ from .storage import Storage
 from .spend_state import SpendState
 from .spend_guard import SpendGuard, SpendGuardNotSeeded, SpendLimitExceeded
 from .github_client import DiffUnavailable
-from . import metrics
+from . import metrics, progress
 from .ingestion import Ingestion
 
 NAMESPACE = "PRCollector"
@@ -95,6 +95,7 @@ def _collect_repo(
     reached_seen = False
     pages = 0
     repo_collected = 0
+    scanned = 0
     skipped = 0
     skipped_updated: list[str | None] = []
 
@@ -105,6 +106,7 @@ def _collect_repo(
             if not cfg.full_backfill and updated and (updated < since_iso or (watermark and updated < watermark)):
                 reached_seen = True
                 break
+            scanned += 1
             if updated and (max_updated is None or updated > max_updated):
                 max_updated = updated
             try:
@@ -150,6 +152,9 @@ def _collect_repo(
                     node.get("number"),
                     type(exc).__name__,
                 )
+        # Only a fresh full backfill scans the entire GraphQL connection.
+        total = page.get("totalCount") if cfg.full_backfill and not resume_cursor else None
+        progress.publish(getattr(storage, "store", None), f"{org}/{repo}", scanned, repo_collected, total)
         if reached_seen:
             break
         # Keep the last complete page as the resume point until all retries are resolved.

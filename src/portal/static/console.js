@@ -324,6 +324,13 @@ function runRow(run) {
     node("span", run.status, "badge " + run.status));
   details.append(summary, node("p", runMessage(run)),
     node("small", "Started " + date(run.started) + (run.finished ? " · Finished " + date(run.finished) : "")));
+  if (run.progress) {
+    const {scanned, saved, total, elapsed, eta} = run.progress;
+    const count = total == null ? scanned : scanned + " of " + total;
+    const remaining = eta == null ? "ETA unavailable" : "about " + eta + "s remaining";
+    summary.querySelector(".name").append(node("small", count + " checked · " + saved + " saved"));
+    details.append(node("p", elapsed + "s elapsed · " + remaining));
+  }
   return details;
 }
 

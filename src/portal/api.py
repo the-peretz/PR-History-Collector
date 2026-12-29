@@ -1,6 +1,7 @@
 import os
 from contextlib import contextmanager
 from pathlib import Path
+from time import time
 
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
@@ -8,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from collector.progress import read_progress
 from collector.repo_config import parse_repo
 from core.history import History
 from providers.storage import make_store
@@ -206,10 +208,21 @@ def create_app(runner=None):
         if hasattr(runner, "reconcile"):
             runner.reconcile(state)
         with state.connect() as db:
-            return [
+            rows = [
                 dict(row)
                 for row in db.execute("SELECT runs.* FROM runs JOIN repos USING(repo) ORDER BY id DESC LIMIT 100")
             ]
+
+        for row in rows:
+            if row["status"] == "running" and row["action"] in ("collect", "backfill"):
+                try:
+                    with history_for([row["repo"]]) as history:
+                        if data := read_progress(history.store, row, int(time())):
+                            row["progress"] = data
+                except HTTPException:
+                    # Keep run status visible when telemetry storage is unavailable.
+                    pass
+        return rows
 
     @app.get("/api/runs/{run_id}", dependencies=[Depends(require)])
     def job(run_id: int):
