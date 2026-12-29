@@ -3,9 +3,14 @@
 import json
 import math
 import re
+import sqlite3
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import Lock
+from time import monotonic
 
+from providers.storage.filesystem import FileStore
 from rules_miner.rules_store import _verified, approved_rules
 
 
@@ -107,8 +112,7 @@ def breakdown(records):
     }
 
 
-def repository_details(history, rows, runs):
-    latest = {}
+def track_statuses(records, runs, latest):
 
     def update(repo, kind, started, status):
         if kind in {"collect", "backfill"}:
@@ -146,7 +150,8 @@ def repository_details(history, rows, runs):
         started = datetime.fromisoformat(run["started_at"]).timestamp()
         return any(begin <= started < end + 1 for begin, end in legacy.get(key, ()))
 
-    for run in stored_runs(history):
+    for run in records:
+        yield run
         if superseded(run):
             continue
         for repo in run["repos"]:
@@ -154,6 +159,9 @@ def repository_details(history, rows, runs):
     for run in runs:
         started = datetime.fromtimestamp(run["started"], UTC).isoformat()
         update(run["repo"], run["action"], started, run["status"])
+
+
+def repository_details(history, rows, latest):
     for row in rows:
         repo = row["repo"]
         doc = candidate(history, repo)
@@ -163,3 +171,79 @@ def repository_details(history, rows, runs):
             mining=latest.get((repo, "mining")),
             rules="none" if not doc else "approved" if doc["approved"] else "candidate",
         )
+
+
+def directory_stamp(store):
+    if isinstance(store, FileStore):
+        try:
+            info = (store.root / "_runs").lstat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+class Snapshot:
+    def __init__(self, history, jobs, active):
+        # An empty SQLite filename creates a private temporary database deleted on close.
+        self.db = sqlite3.connect("", check_same_thread=False)
+        self.active = active
+        try:
+            with self.db:
+                self.db.execute("PRAGMA cache_size=-2048")
+                self.db.execute(
+                    "CREATE TABLE runs(started TEXT, id TEXT, summary TEXT, PRIMARY KEY(started,id)) WITHOUT ROWID"
+                )
+                self.latest = {}
+                self.costs = breakdown(track_statuses(self._summaries(history), jobs, self.latest))
+        except BaseException:
+            self.db.close()
+            raise
+        self.expires = monotonic() + (5 if self.active else 60)
+
+    def _summaries(self, history):
+        for record in stored_runs(history):
+            self.active |= record["status"] == "running"
+            self.db.execute(
+                "INSERT INTO runs VALUES (?,?,?)",
+                (record["started_at"] or "", record["run_id"], json.dumps(record)),
+            )
+            yield record
+
+    def page(self, limit, offset):
+        rows = self.db.execute(
+            "SELECT summary FROM runs ORDER BY started DESC,id DESC LIMIT ? OFFSET ?", (limit, offset)
+        )
+        return [json.loads(summary) for (summary,) in rows]
+
+
+class RunIndex:
+    """Keep one snapshot per app. Serialize replacement and use of the temporary connection."""
+
+    def __init__(self, state):
+        self.state = state
+        self.lock = Lock()
+        self.snapshot = None
+
+    def close(self):
+        with self.lock:
+            if self.snapshot:
+                self.snapshot.db.close()
+                self.snapshot = None
+
+    @contextmanager
+    def open(self, history, config):
+        with self.lock:
+            with self.state.connect() as db:
+                # The unique active-job index permits only one running portal job.
+                last = db.execute("SELECT id,status FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+                key = config, history.repos, directory_stamp(history.store), tuple(last) if last else None
+                if self.snapshot and key == self.key and monotonic() < self.snapshot.expires:
+                    jobs = None
+                else:
+                    jobs = db.execute("SELECT * FROM runs JOIN repos USING(repo) ORDER BY id").fetchall()
+            if jobs is not None:
+                fresh = Snapshot(history, jobs, bool(last and last["status"] == "running"))
+                if self.snapshot:
+                    self.snapshot.db.close()
+                self.snapshot, self.key = fresh, key
+            yield self.snapshot

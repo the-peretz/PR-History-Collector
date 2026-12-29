@@ -1,5 +1,5 @@
 import os
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from time import time
 
@@ -21,7 +21,7 @@ from .jobs import COMMANDS, enqueue, local_runner
 from .kubernetes import KubernetesRunner
 from .settings import environment, save, settings, storage
 from .state import State, audit
-from .reports import breakdown, candidate, repository_details, stored_run, stored_runs
+from .reports import RunIndex, breakdown, candidate, repository_details, stored_run
 from .visibility import check_visibility
 
 
@@ -60,18 +60,35 @@ def configured(db, repo):
 
 
 @contextmanager
-def history_for(repos):
+def configured_history(repos):
     try:
-        yield History(make_store(storage()), repos)
+        config = storage()
+        yield History(make_store(config), repos), config
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(503, "Check storage settings and permissions") from None
 
 
+@contextmanager
+def history_for(repos):
+    with configured_history(repos) as (history, _):
+        yield history
+
+
 def create_app(runner=None):
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     state = State()
+    index = RunIndex(state)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            index.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
     if runner is None:
         mode = os.getenv("PORTAL_RUNNER", "local")
         if mode not in {"local", "kubernetes"}:
@@ -128,11 +145,12 @@ def create_app(runner=None):
                 dict(repo=row["repo"], mine=bool(row["mine"]), selected=bool(row["selected"]), state=row["state"])
                 for row in db.execute("SELECT * FROM repos ORDER BY repo")
             ]
-            if details:
-                jobs = db.execute("SELECT * FROM runs JOIN repos USING(repo) ORDER BY id").fetchall()
         if details and rows:
-            with history_for([row["repo"] for row in rows]) as history:
-                repository_details(history, rows, jobs)
+            repos = [row["repo"] for row in rows]
+            with configured_history(repos) as (history, config):
+                with index.open(history, config) as snapshot:
+                    latest = snapshot.latest
+                repository_details(history, rows, latest)
         return rows
 
     @app.post("/api/repos")
@@ -235,13 +253,11 @@ def create_app(runner=None):
             return dict(row)
 
     @app.get("/api/stored-runs", dependencies=[Depends(require)])
-    def records(limit: int = Query(100, ge=1, le=500)):
+    def records(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=2**63 - 1)):
         if not (repos := scope()):
             return []
-        with history_for(repos) as history:
-            return sorted(stored_runs(history), key=lambda row: (row["started_at"] or "", row["run_id"]), reverse=True)[
-                :limit
-            ]
+        with configured_history(repos) as (history, config), index.open(history, config) as snapshot:
+            return snapshot.page(limit, offset)
 
     @app.get("/api/stored-runs/{run_id}", dependencies=[Depends(require)])
     def record(run_id: str):
@@ -318,8 +334,8 @@ def create_app(runner=None):
     def costs(breakdown_requested: bool = Query(False, alias="breakdown")):
         result = breakdown([])
         if (breakdown_requested or os.getenv("INGESTION_PROVIDER") == "bedrock") and (repos := scope()):
-            with history_for(repos) as history:
-                result = breakdown(stored_runs(history))
+            with configured_history(repos) as (history, config), index.open(history, config) as snapshot:
+                result = snapshot.costs.copy()
         result["account_reporting"] = billing.enabled()
         return result if breakdown_requested else {"estimated_usd": result["estimated_usd"]}
 

@@ -23,3 +23,32 @@ Recollect the affected PRs to restore fast lookups. Until then the canonical
 records remain readable. Deploy S3 grants before upgrading readers. Workers
 need list access and index writes, MCP needs archive index reads and the portal
 needs only count reads in this directory.
+
+## Portal run reports
+
+Each portal app keeps one temporary SQLite index for the storage configuration
+and full configured repository list. The first report request lists `_runs/`
+once and streams valid records into the index. It includes a run only when
+every repository in it is in scope. Only display fields enter SQLite. The same
+pass computes cost groups and the latest collection and mining status per
+repository, including local job outcomes.
+
+`GET /api/stored-runs?limit=100&offset=0` returns an array ordered by UTC start
+time and then run ID, both descending. Missing timestamps sort last. The limit
+is 1–500 and the offset counts rows from zero. A refresh between pages can
+shift offsets. Within a snapshot, page requests, cost reports and repository
+details make zero additional run object reads or listings. Counts and rules
+are queried separately. Individual run details still read the source object.
+
+A request rebuilds the index after 60 seconds, or 5 seconds when a job or
+stored run was running at build time. Changes to storage configuration, scope,
+the latest portal job ID or status, or local run directory metadata trigger
+an earlier rebuild. External S3 changes and in-place file edits can take until
+expiry to appear. Rebuilds start from scratch so deletions and corrected costs
+are reflected. Requests share a lock during a rebuild. A storage error returns
+503 and the next request retries without exposing partial results.
+
+SQLite uses a 2 MiB page cache target and can spill summaries to temporary disk.
+Allow space for both the previous and replacement index during a rebuild.
+The portal closes temporary databases on replacement and shutdown. Restarting
+the app forces a fresh scan on the next report request.
