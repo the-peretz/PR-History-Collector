@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Browse stored runs in pages, reuse scoped cost summaries and look up indexed PRs directly. [Update S3 permissions](docs/performance.md) before upgrading.
+- Follow a synthetic portal walkthrough, set up a GitHub App, skip navigation by keyboard and track collection progress.
+- Check model service connectivity, inspect rule evidence and download approved guidance for coding assistants.
+- Audit dependencies and published containers weekly. Future releases include signed inventories and check both image platforms before tagging.
+
 ## [0.1.1](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.1) — 2026-12-27
 
 - Try rule mining on two synthetic datasets without GitHub, AWS or model credentials.

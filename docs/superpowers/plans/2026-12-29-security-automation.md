@@ -14,12 +14,14 @@
 
 ### Task 1 — Security automation
 
-- [ ] Create tests/unit/test_security_workflows.py. Verify permissions, pinned actions, immutable inputs, schedule, SBOM inclusion in hashes and signing. Extend tests/unit/test_distribution.py for new files.
+- [x] Create tests/unit/test_security_workflows.py. Verify permissions, pinned actions, immutable inputs, schedule, SBOM inclusion in hashes and signing. Extend tests/unit/test_distribution.py for new files.
 
-- [ ] Create .github/workflows/security.yml. Run weekly and on manual dispatch. Audit locked dependencies, check secrets and scan the published container by digest. Avoid executing untrusted code with write access. Include useful severity summaries and bounded job timeouts.
+- [x] Create .github/workflows/security.yml. Run weekly and on manual dispatch. Audit locked dependencies, check secrets and scan the published container by digest. Avoid executing untrusted code with write access. Include useful severity summaries and bounded job timeouts.
 
-- [ ] Update .github/workflows/release.yml. Generate machine-readable SBOMs, sign and checksum published files, scan both image platforms and preserve the retry and promotion guards. Document verification and failure handling in docs/distribution.md.
+- [x] Update .github/workflows/release.yml. Generate machine-readable SBOMs, sign and checksum published files, scan both image platforms and preserve the retry and promotion guards. Document verification and failure handling in docs/distribution.md.
 
-- [ ] Run `actionlint` and `uv run --offline --frozen --all-extras pytest -q tests/unit/test_security_workflows.py tests/unit/test_distribution.py`. Expect all green. Commit as Audit dependencies and publish signed inventories.
+- [x] Run `actionlint` and `uv run --offline --frozen --all-extras pytest -q tests/unit/test_security_workflows.py tests/unit/test_distribution.py`. Expect all green. Commit as Audit dependencies and publish signed inventories.
 
-- [ ] Enable repository Dependabot alerts and CodeQL default setup via GitHub API. Confirm status, run scheduled checks manually once merged and triage findings. No production secrets or publishing a new version during verification.
+- [x] Enable repository Dependabot alerts and CodeQL default setup via GitHub API. Confirm status.
+
+- [ ] Run scheduled checks manually once merged and triage findings. No production secrets or publishing a new version during verification.

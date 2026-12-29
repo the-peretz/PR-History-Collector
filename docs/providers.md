@@ -153,6 +153,13 @@ text embedding model ID such as `amazon.titan-embed-text-v2:0`. Match
 its own rates. Bedrock uses the AWS SDK credential chain. The Compose
 stack does not forward host AWS credentials automatically.
 
+For a connection check, a portal administrator can use **Providers**.
+The [checks](development/portal-api.md#interpreting-results) use the portal
+identity and list models without sending repository content. For Bedrock in
+Compose, explicitly supply `AWS_REGION` and an authorized identity through
+a private deployment override. A gateway that implements inference without
+`GET /models` can still work even if this check fails.
+
 ### Mine and approve review rules
 
 Configure history access and opt in to generation above. Mining sends bounded
