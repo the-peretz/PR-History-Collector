@@ -54,14 +54,18 @@ jobs:
           uv build --python 3.12
           git archive --format=zip --prefix="PR-History-Collector-$version/" HEAD \
             > "dist/PR-History-Collector-$version.zip"
+          # Omit per-run metadata so retries reproduce the signed file.
+          uv export --locked --all-extras --no-dev --format cyclonedx1.5 |
+            jq -S 'del(.serialNumber,.metadata.timestamp)' > dist/python.cdx.json
           cd dist
-          sha256sum -- *.whl *.tar.gz *.zip > SHA256SUMS
+          sha256sum -- *.whl *.tar.gz *.zip python.cdx.json > SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/*.whl
             dist/*.tar.gz
             dist/*.zip
+            dist/python.cdx.json
             dist/SHA256SUMS
       - name: Publish or resume a matching draft
         env:
@@ -69,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$version"
-          files=(dist/*.whl dist/*.tar.gz dist/*.zip dist/SHA256SUMS)
+          files=(dist/*.whl dist/*.tar.gz dist/*.zip dist/python.cdx.json dist/SHA256SUMS)
           if ! release=$(gh release view "$tag" --json isDraft,targetCommitish,assets); then
             gh release create "$tag" --target "$GITHUB_SHA" --generate-notes "${files[@]}"
             exit 0
@@ -145,6 +149,45 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Scan both platforms and inventory the candidate index
+        env:
+          digest: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz -C "$RUNNER_TEMP" trivy
+          echo "### Trivy $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          findings=0
+          for arch in amd64 arm64; do
+            trivy=("$RUNNER_TEMP"/trivy image --image-src remote --platform "linux/$arch" --scanners vuln)
+            "${trivy[@]}" --severity HIGH,CRITICAL --format json --output report.json "$IMAGE@$digest"
+            jq -r '.Results[]?.Vulnerabilities[]? | [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' report.json
+            jq -r --arg arch "$arch" '
+              [.Results[]?.Vulnerabilities[]?.Severity] |
+              "- linux/\($arch) HIGH \(map(select(. == "HIGH")) | length), CRITICAL \(map(select(. == "CRITICAL")) | length)"
+            ' report.json >> "$GITHUB_STEP_SUMMARY"
+            count=$(jq -e '[.Results[].Vulnerabilities[]?] | length' report.json)
+            findings=$((findings + count))
+            "${trivy[@]}" --format spdx-json "$IMAGE@$digest" |
+              jq --arg arch "$arch" '.name += " linux/" + $arch' > "$arch.spdx.json"
+          done
+          if (( findings > 0 )); then exit 1; fi
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          sbom-path: amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          sbom-path: arm64.spdx.json
           push-to-registry: true
           create-storage-record: false
       - name: Tag the signed index

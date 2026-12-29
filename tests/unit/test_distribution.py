@@ -41,7 +41,12 @@ def test_signed_outputs():
         assert fragment in str(assets)
     assert "--clobber" not in str(assets)
     paths = next(s["with"]["subject-path"] for s in assets if s.get("uses", "").startswith("actions/attest@"))
-    assert set(paths.split()) == {"dist/*.whl", "dist/*.tar.gz", "dist/*.zip", "dist/SHA256SUMS"}
+    assert set(paths.split()) == {
+        "dist/*.whl", "dist/*.tar.gz", "dist/*.zip", "dist/python.cdx.json", "dist/SHA256SUMS"
+    }
+    assert "uv export --locked --all-extras --no-dev --format cyclonedx1.5" in str(assets)
+    assert "sha256sum -- *.whl *.tar.gz *.zip python.cdx.json > SHA256SUMS" in str(assets)
+    assert "dist/python.cdx.json dist/SHA256SUMS)" in str(assets)
     assert "linux/amd64,linux/arm64" in str(image)
     signature = next(s["with"] for s in image if s.get("uses", "").startswith("actions/attest@"))
     assert signature["subject-digest"] == "${{ steps.build.outputs.digest }}"

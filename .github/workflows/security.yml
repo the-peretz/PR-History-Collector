@@ -1,0 +1,61 @@
+name: Security checks
+"on":
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check history for secrets
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o leaks.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  leaks.tar.gz" | sha256sum -c -
+          tar -xzf leaks.tar.gz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP"/gitleaks git --redact --no-banner .
+      - name: Audit the locked dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --target "$RUNNER_TEMP/tools" uv==0.13.6
+          export PATH="$RUNNER_TEMP/tools/bin:$PATH"
+          uv export --locked --all-extras --all-groups --no-emit-project --no-hashes > "$RUNNER_TEMP/locked.txt"
+          uvx --python 3.12 pip-audit==2.10.0 --disable-pip --no-deps -r "$RUNNER_TEMP/locked.txt"
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Scan the published index
+        env:
+          IMAGE: ghcr.io/the-peretz/pr-history-collector
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect "$IMAGE:latest" | awk '$1 == "Digest:" {print $2}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz -C "$RUNNER_TEMP" trivy
+          echo "### Trivy $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          findings=0
+          for arch in amd64 arm64; do
+            trivy=("$RUNNER_TEMP"/trivy image --image-src remote --platform "linux/$arch" --scanners vuln)
+            "${trivy[@]}" --severity HIGH,CRITICAL --format json --output report.json "$IMAGE@$digest"
+            jq -r '.Results[]?.Vulnerabilities[]? | [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' report.json
+            jq -r --arg arch "$arch" '
+              [.Results[]?.Vulnerabilities[]?.Severity] |
+              "- linux/\($arch) HIGH \(map(select(. == "HIGH")) | length), CRITICAL \(map(select(. == "CRITICAL")) | length)"
+            ' report.json >> "$GITHUB_STEP_SUMMARY"
+            count=$(jq -e '[.Results[].Vulnerabilities[]?] | length' report.json)
+            findings=$((findings + count))
+          done
+          if (( findings > 0 )); then exit 1; fi

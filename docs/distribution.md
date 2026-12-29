@@ -32,7 +32,7 @@ Set a new three-part numeric version in `pyproject.toml`, update `uv.lock` and t
 gh workflow run release.yml --ref main
 ```
 
-**Signed release** checks the current main commit against successful push runs of `ci.yml`. It creates a lightweight tag with a leading `v`, attaches the wheel, sdist, full source ZIP and SHA256SUMS, and signs their provenance. A separate job pushes Linux amd64 and arm64 images to GHCR with the numeric version and `latest` tags and signs the multi-platform index digest. The runtime includes `/app/LICENSE` and dependency license files installed under `/app/.venv`.
+**Signed release** checks the current main commit against successful push runs of `ci.yml`. It creates a lightweight tag with a leading `v`, attaches the wheel, sdist, full source ZIP, Python inventory and SHA256SUMS, and signs their provenance. A separate job pushes Linux amd64 and arm64 images to GHCR with the numeric version and `latest` tags and signs the multi-platform index digest. The runtime includes `/app/LICENSE` and dependency license files installed under `/app/.venv`.
 
 Allow the workflow to write releases, GHCR packages and attestations and obtain an OIDC token. For an existing package, grant this repository Actions write access to that package. After first publication, check package visibility and enable public access for anonymous pulls.
 
@@ -67,6 +67,27 @@ verify "oci://$image@$digest"
 ```
 
 Confirm both Linux architectures are listed. Pin deployments to the verified digest.
+
+### Verify software inventories
+
+Releases after 0.1.1 include `python.cdx.json` in the signed checksum list. This CycloneDX 1.5 inventory covers locked Python dependencies with all extras and excludes the development group. Your installer may resolve different versions. Each Linux architecture also has an SPDX inventory signed against the same image index digest. Continue in the verification shell above.
+
+```bash
+verify python.cdx.json
+gh attestation verify "oci://$image@$digest" --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/release.yml" \
+  --source-ref refs/heads/main --source-digest "$sha" \
+  --predicate-type https://spdx.dev/Document --format json > inventories.json
+jq -r '.[].verificationResult.statement.predicate.name' inventories.json
+```
+
+Check for both `linux/amd64` and `linux/arm64` in the names. Stop deployment if either inventory is missing or verification fails.
+
+## Security checks
+
+Every Monday at 05:17 UTC, **Security checks** scans Git history with Gitleaks, audits locked dependencies including development tools on Linux with pip-audit, and resolves the published `latest` tag once to scan both platforms by digest. Run `gh workflow run security.yml --ref main` to repeat these read-only checks.
+
+Review the run summary for HIGH and CRITICAL counts and the logs for package versions, vulnerability IDs and available fixes. Trivy findings at either severity block image tagging, including on retries. The release files may already be public because the asset job runs independently. Update the affected lock or base image, retest and issue a new version if files were published. For exposed credentials, revoke and rotate them immediately and follow the private reporting process in [SECURITY.md](../SECURITY.md). For scanner or registry outages, rerun the failed checks after recovery.
 
 ## Enable PyPI
 
