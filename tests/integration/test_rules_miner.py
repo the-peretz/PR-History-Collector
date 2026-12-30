@@ -1,4 +1,5 @@
 import json
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -108,7 +109,7 @@ def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse)
     assert json.loads(h.store.read(state))["status"] == "completed"
     assert json.loads(h.store.read(PREFIX + "rules.json"))["rules"][0]["support"] == 4
     __main__.main(["retry"])
-    assert model.generate.call_count == 5
+    assert model.generate.call_count == 4
 
 
 def test_rules_disabled_and_busy(setup):
@@ -227,6 +228,7 @@ def test_run_includes_consolidation_and_usage(setup, monkeypatch, capsys):
     assert doc["counts"] == {
         "batches": 1,
         "batches_failed": 0,
+        "batches_reused": 0,
         "consolidation": "ok",
         "records": 4,
         "rules": 1,
@@ -502,6 +504,113 @@ def test_busy_repository_does_not_block_later_ones(setup):
         __main__.main(["mine"])
     assert status(h, "tools") == "completed"
     assert not h.store.read(PREFIX + "state.json")
+
+
+@pytest.mark.parametrize("stop", [SystemExit(1), KeyboardInterrupt()])
+def test_stopped_run_is_completed_without_repeating_requests(setup, monkeypatch, stop):
+    h, factory = setup
+    monkeypatch.setenv("MINER_BATCH_SIZE", "2")
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = [cite_all("<review_data>\n" + '{"pr":1}\n{"pr":2}' + "\n</review_data>", 1), stop]
+    with pytest.raises(type(stop)):
+        __main__.main(MINE)
+    assert status(h, "widgets") == "failed"
+    (stopped,) = runs(h)
+    assert stopped["status"] == "failed" and stopped["ended_at"]
+    # The interrupted request may have been billed.
+    assert stopped["est_cost_usd"] is None
+    model.budget = budget(monkeypatch)
+    model.generate.reset_mock(side_effect=True)
+    model.generate.side_effect = cite_all
+    __main__.main(["retry"])
+    assert sent(model) == [[3, 4]]
+    assert json.loads(h.store.read(PREFIX + "rules.json"))["rules"][0]["evidence_prs"] == [1, 2, 3, 4]
+    (done,) = [run for run in runs(h) if run["status"] == "succeeded"]
+    assert done["counts"]["batches"] == 2 and done["counts"]["batches_reused"] == 1
+    assert done["input_tokens"] == 20
+
+
+def test_new_pull_requests_leave_saved_batches_in_place(setup, monkeypatch):
+    h, factory = setup
+    monkeypatch.setenv("MINER_BATCH_SIZE", "2")
+    model = factory.return_value
+    model.generate.side_effect = cite_all
+    __main__.main(MINE)
+    model.generate.reset_mock()
+    # Sorts between 1 and 2 as a key, and lands in a later year.
+    record = {"number": 10, "reviews": [{"body": "Add tests", "author": "peer"}]}
+    h.store.write("prs/org=example/repo=widgets/year=2024/10.json", json.dumps(record).encode(), "application/json")
+    __main__.main(MINE)
+    assert sent(model) == [[10]]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        b"{",
+        b"\xff",
+        b"null",
+        b"{}",
+        b"[1]",
+        b"[{}]",
+        json.dumps([dict(RULE, rule="Add tests", pr_numbers=[1, 77])]).encode(),
+        json.dumps([dict(RULE, rule="Add\u200btests", pr_numbers=[1])]).encode(),
+        json.dumps([{"category": "nonsense", "rule": "Add tests", "pr_numbers": [1]}]).encode(),
+        json.dumps([{"category": "testing", "rule": "Add tests", "pr_numbers": [True]}]).encode(),
+        json.dumps([{"category": "testing", "rule": "Add tests", "pr_numbers": [1], "extra": 1}]).encode(),
+    ],
+)
+def test_invalid_saved_batch_is_requested_again(setup, entry):
+    h, factory = setup
+    __main__.main(MINE)
+    (key,) = h.store.iter_keys(PREFIX + "asks/")
+    good = h.store.read(key)
+    h.store.write(key, entry, "application/json")
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 2
+    assert h.store.read(key) == good
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [("AI_MODEL", "second"), ("AI_PROVIDER", "openai"), ("GATEWAY_BASE_URL", "https://other.example/v1")],
+)
+def test_changed_model_starts_fresh(setup, monkeypatch, name, value):
+    h, factory = setup
+    monkeypatch.setenv("AI_PROVIDER", "gateway")
+    monkeypatch.setenv("AI_MODEL", "first")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example/v1")
+    __main__.main(MINE)
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 1
+    monkeypatch.setenv(name, value)
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 2
+    for key in h.store.iter_keys(PREFIX + "asks/"):
+        assert re.fullmatch(r"[0-9a-f]{64}\.json", key.rsplit("/", 1)[1])
+        saved = h.store.read(key)
+        assert b"review_data" not in saved and b"example" not in saved
+
+
+def test_unusable_batch_storage_does_not_stop_mining(setup, monkeypatch, caplog):
+    h, _ = setup
+    read, write = h.store.read, h.store.write
+
+    def deny(call):
+        def wrapped(key, *args):
+            if "/asks/" in key:
+                raise PermissionError("SENSITIVE")
+            return call(key, *args)
+
+        return wrapped
+
+    monkeypatch.setattr(History, "from_env", lambda: h)
+    monkeypatch.setattr(h.store, "read", deny(read))
+    monkeypatch.setattr(h.store, "write", deny(write))
+    __main__.main(MINE)
+    assert status(h, "widgets") == "completed" and h.store.read(PREFIX + "rules.json")
+    assert "Could not save mined batch" in caplog.text and "SENSITIVE" not in caplog.text
 
 
 @pytest.mark.parametrize("stop", [SystemExit(1), KeyboardInterrupt()])

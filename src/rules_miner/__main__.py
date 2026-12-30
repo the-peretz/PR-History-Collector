@@ -7,6 +7,7 @@ from pathlib import Path
 
 from core.history import History
 from providers.ai.budget import Budget, BudgetUnavailable
+from .ask_cache import AskCache
 from .reporting import MiningRun
 from .mining import mine_records, require_model
 from .rules_store import RepositoryBusy, approve_rules, import_legacy, locked, prefix, write_candidate
@@ -38,7 +39,8 @@ def mine(history, repo, model):
         try:
             state(history, repo, "running")
             # Finding nothing in a non-empty archive is a result, not a fault. The previous candidate stays.
-            rules = mine_records(run.model, history.records(repo), counts=run.counts, allow_empty=True)
+            cache = AskCache(history.store, repo)
+            rules = mine_records(run.model, history.records(repo), counts=run.counts, allow_empty=True, cache=cache)
             digest = None
             if rules:
                 digest = write_candidate(history, repo, rules)

@@ -259,15 +259,7 @@ def converse_json_array(model: Generator, prompt: str) -> list:
     return raw
 
 
-def extract_asks(model: Generator, records: list[dict]) -> list[dict]:
-    items = [_record(r) for r in records]
-    evidence = set()
-    for data in items:
-        if any(item.get("body") for key in ("reviews", "comments", "ci_fixes") for item in data[key]):
-            evidence.add(data["pr"])
-    if not evidence:
-        return []
-    raw = converse_json_array(model, _prompt(items))
+def _parse_asks(raw: list, evidence: set[int]) -> list[dict]:
     asks = []
     for item in raw:
         if not isinstance(item, dict) or not isinstance(item.get("pr_numbers"), list):
@@ -282,4 +274,30 @@ def extract_asks(model: Generator, records: list[dict]) -> list[dict]:
         ):
             raise ValueError("Invalid rule or evidence")
         asks.append({"category": clean_category(item["category"]), "rule": rule, "pr_numbers": sorted(numbers)})
+    return asks
+
+
+def _saved_asks(saved, evidence: set[int]) -> list[dict] | None:
+    """A saved answer counts only if it passes the model checks and comes out of them unchanged."""
+    try:
+        return saved if saved is not None and _parse_asks(saved, evidence) == saved else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def extract_asks(model: Generator, records: list[dict], cache=None) -> list[dict]:
+    items = [_record(r) for r in records]
+    evidence = set()
+    for data in items:
+        if any(item.get("body") for key in ("reviews", "comments", "ci_fixes") for item in data[key]):
+            evidence.add(data["pr"])
+    if not evidence:
+        return []
+    prompt = _prompt(items)
+    if cache and (saved := _saved_asks(cache.load(prompt), evidence)) is not None:
+        cache.reused += 1
+        return saved
+    asks = _parse_asks(converse_json_array(model, prompt), evidence)
+    if cache:
+        cache.save(prompt, asks)
     return asks

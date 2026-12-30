@@ -30,7 +30,7 @@ helm template demo "$chart" -n history -f operator.yaml -f aws.yaml
 
 Review the rendered manifests before following the chart install instructions with both values files. Use explicit repositories from portal jobs or schedules. Both local and Kubernetes portal jobs set `COLLECTOR_PORTAL_JOB=1` for collection. Portal backfills leave the legacy `_config/repos.json` registry untouched because the portal manages repositories in SQLite. Standalone managed backfills retain legacy activation and need separate registry permissions.
 
-The worker can collect records, write index state and publish candidate rules. Approve through the portal. CLI approval requires a separate trusted operator identity with equivalent approval and lock permissions. The worker cannot write approval hashes. MCP has read-only history access and stays disabled until configured in Helm.
+The worker can collect records, write index state, save and reuse mined batches and publish candidate rules. Apply the updated policy when upgrading, or mining pays for every batch again. Approve through the portal. CLI approval requires a separate trusted operator identity with equivalent approval and lock permissions. The worker cannot write approval hashes. MCP has read-only history access and stays disabled until configured in Helm.
 
 ## Optional services and charges
 

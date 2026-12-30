@@ -195,6 +195,23 @@ instead, so collect it first. Invalid evidence, failed model calls and budget
 exhaustion also leave previous candidates intact. Mining and approval use the
 same repository lease as collection.
 
+Each batch's checked answer is saved under the repository's `asks/` folder,
+beside its candidate. A later `mine` or `retry` sends only batches that are
+new or changed, so a job that stops at a time or budget limit continues where
+it left off, and a rerun after success pays for new work only. Consolidation is
+a single request and is sent again on every run, so the candidate's wording can
+differ between runs. A batch is matched by a SHA-256 of the provider, model,
+endpoint setting and exact prompt. Changing the model or endpoint starts fresh,
+as does changing `MINER_BATCH_SIZE` or upgrading to a release with a different
+prompt. Batches follow PR number order. New higher numbers leave earlier
+batches alone, but a lower number that arrives later, such as a long-open PR
+merging or a backfill, changes every batch from that point on. A changed review
+affects its own batch. Saved files hold redacted rule text and PR numbers, not
+prompts or credentials. Invalid entries are requested again. You can delete the
+folder to force fresh requests; old entries are not removed automatically. The
+miner needs read and write access to it. Without that access it warns, mines
+anyway and saves nothing.
+
 Without `--repo`, mine and retry process the allowlist in order. A repository
 that fails or is busy is reported, the others are still mined, and the command
 exits with an error at the end. A failed model call closes the invocation
@@ -209,7 +226,7 @@ unstarted repositories. No GitHub access is needed.
 Evaluation mines in memory from PRs dated before the cutoff and reports the
 fraction of later human review bodies and inline comments the model judges
 covered. It uses merge date or, for unmerged PRs, creation date. It writes
-nothing to the store.
+nothing to the store and does not use saved batches.
 
 ### Index and search PR history
 

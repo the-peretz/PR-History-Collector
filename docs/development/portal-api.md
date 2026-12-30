@@ -176,6 +176,8 @@ Times are Unix seconds with null finish while running. Status is `running`,
 `succeeded` or `failed`. The local service runs one job at a time with a
 one-hour timeout, discards subprocess output and marks interrupted jobs
 failed on startup. Inspect repository locks and checkpoints before retrying.
+Retried mining reuses the batches it already
+[saved](../providers.md#mine-and-approve-review-rules).
 Actions are `collect`, `backfill`, `mine`, `retry-mine`, `init`, `index`
 and `retry-index`. Mining requires the repository's mine flag. Initialization
 sets up the shared pgvector schema. For Bedrock use the CLI for whole-source

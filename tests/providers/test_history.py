@@ -56,6 +56,13 @@ def test_paginated_s3_boundary():
     client.get_object.assert_called_once_with(Bucket="test", Key=key)
 
 
+def test_records_follow_pr_number(s3):
+    for year, number in ((2025, 2), (2025, 10), (2024, 11), (2026, 1)):
+        s3.put_object(Bucket="test", Key=f"{PREFIX}year={year}/{number}.json", Body=b'{"number":%d}' % number)
+    history = History(S3Store("test", s3), ["a/b"])
+    assert [record["number"] for record in history.records("a/b")] == [1, 2, 10, 11]
+
+
 def test_disappearing_temp_does_not_hide_later_keys(tmp_path, monkeypatch):
     store = FileStore(tmp_path)
     store.write("dir/obj", b"x", "text/plain")

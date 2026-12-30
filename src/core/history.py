@@ -61,7 +61,8 @@ class History:
 
     def records(self, repo: str) -> Iterator[dict]:
         prefix, _ = archive_prefixes(self.require(repo))
-        for number, key in archive_keys(self.store, prefix):
+        # Number order, not key or listing order, keeps mining batches stable as new PRs arrive.
+        for number, key in sorted(archive_keys(self.store, prefix)):
             if (record := self._read_record(key, number)) is not None:
                 yield record
 

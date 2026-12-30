@@ -20,6 +20,7 @@ class Counts:
     records: int = 0
     batches: int = 0
     batches_failed: int = 0
+    batches_reused: int = 0
     consolidation: str = "skipped"
     rules: int = 0
     written: bool = False
