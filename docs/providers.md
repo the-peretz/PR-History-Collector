@@ -87,8 +87,12 @@ not rescan.
 
 Repeated PRs replace the same keys. Individual writes can succeed before an
 interruption, so a partial set of objects or a stale running status can remain.
-Local lock files persist after release. S3 locks can remain for 25 hours after
-a crash. Avoid overlapping long jobs beyond that lease. Large diffs may use
+Local lock files persist after release. Portal and scheduled jobs release the
+S3 lease when they finish, reach their time limit or receive a stop signal. The
+lease can remain for 25 hours if the process is killed outright, for example
+when it runs out of memory, if cleanup does not finish, or if a `rules-miner` or
+`pr-index` command run directly is stopped with SIGTERM. Avoid overlapping long
+jobs beyond that lease. Large diffs may use
 partial file patches or be marked unavailable. Nested GitHub lists such as
 reviews and comments have query limits.
 

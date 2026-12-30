@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .state import audit, now
+from .worker import DEADLINE_EXIT
 
 COMMANDS = {
     "collect": ["collector"],
@@ -42,7 +43,8 @@ def local_runner(action, repo, env, *, lock_fd):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    if result.returncode == -signal.SIGALRM:
+    # -SIGALRM: the alarm landed before the worker could handle it.
+    if result.returncode in (DEADLINE_EXIT, -signal.SIGALRM):
         raise subprocess.TimeoutExpired(argv, 3600)
     if action in {"collect", "backfill"}:
         if result.returncode == 20:

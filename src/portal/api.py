@@ -13,7 +13,7 @@ from collector.progress import read_progress
 from collector.repo_config import parse_repo
 from core.history import History
 from providers.storage import make_store
-from rules_miner.rules_store import approve_rules
+from rules_miner.rules_store import RepositoryBusy, approve_rules
 
 from . import billing, exports, probes
 from .auth import Auth, Input, admin, require
@@ -313,6 +313,8 @@ def create_app(runner=None):
         with history_for([repo]) as history:
             try:
                 approve_rules(history, repo, body.rules_hash)
+            except RepositoryBusy:
+                raise HTTPException(409, "The repository is busy. Try again when its current job finishes.") from None
             except (ValueError, RuntimeError):
                 raise HTTPException(409, "Refresh and review the current candidate") from None
         with state.connect() as db:

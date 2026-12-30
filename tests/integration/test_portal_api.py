@@ -2,6 +2,7 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,7 +14,7 @@ from core.history import History
 from portal.api import create_app
 from portal.jobs import local_runner
 from rules_miner.clusterer import cluster_rules
-from rules_miner.rules_store import write_candidate
+from rules_miner.rules_store import locked, write_candidate
 
 REPO = "example/widgets"
 RULES = "/api/repos/" + REPO + "/rules"
@@ -228,6 +229,109 @@ def test_oidc(oidc_login):
         assert c.get(RULES).status_code == 404
 
 
+def begin(client):
+    response = client.get("/auth/login")
+    assert response.status_code == 303
+    return parse_qs(urlsplit(response.headers["location"]).query)
+
+
+def finish(client, issuer_token, query):
+    issuer_token(query["nonce"][0])
+    return client.get("/auth/callback", params=dict(code="synthetic", state=query["state"][0]))
+
+
+@pytest.fixture
+def sign_in(oidc_login, respx_mock, test_private_key):
+    issuer = "https://accounts.google.com"
+
+    def token(nonce):
+        now = int(time.time())
+        claims = dict(iss=issuer, sub="reader", aud="client", iat=now, exp=now + 60, nonce=nonce)
+        signed = jwt.encode(claims, test_private_key, algorithm="RS256", headers={"kid": "one"})
+        respx_mock.post(issuer + "/token").respond(json={"id_token": signed})
+
+    with TestClient(create_app(), base_url="https://testserver", follow_redirects=False) as client:
+        yield client, token
+
+
+def test_sign_in_is_independent_of_other_browsers(sign_in, respx_mock):
+    client, token = sign_in
+    query = begin(client)
+    other = TestClient(client.app, base_url="https://testserver", follow_redirects=False)
+    for _ in range(300):
+        other.cookies.clear()
+        begin(other)
+    assert finish(client, token, query).status_code == 303
+    assert client.get("/api/session").json()["role"] == "reader"
+    # Discovery is cached between requests.
+    assert sum("openid-configuration" in str(call.request.url) for call in respx_mock.calls) == 1
+
+
+def test_sign_in_cookie(sign_in):
+    client, token = sign_in
+    header = client.get("/auth/login").headers["set-cookie"].lower()
+    assert all(flag in header for flag in ("httponly", "samesite=lax", "secure", "max-age=300"))
+
+
+@pytest.mark.parametrize("case", ["tampered", "unsigned", "expired", "missing", "other state", "no parameters"])
+def test_sign_in_cookie_rejected(sign_in, monkeypatch, case):
+    client, token = sign_in
+    if case == "expired":
+        monkeypatch.setattr("portal.auth.now", lambda: int(time.time()) - 301)
+    query = begin(client)
+    monkeypatch.undo()
+    cookie = client.cookies["oidc"]
+    claims = jwt.decode(cookie, options={"verify_signature": False})
+    client.cookies.clear()
+    if case == "tampered":
+        head, _, signature = cookie.split(".")
+        body = jwt.encode(dict(claims, nonce="chosen"), "k" * 32).split(".")[1]
+        client.cookies.set("oidc", ".".join((head, body, signature)), domain="testserver.local")
+        query["nonce"] = ["chosen"]
+    elif case == "unsigned":
+        client.cookies.set("oidc", jwt.encode(claims, None, algorithm="none"), domain="testserver.local")
+    elif case != "missing":
+        client.cookies.set("oidc", cookie, domain="testserver.local")
+    if case == "other state":
+        query["state"] = ["different"]
+    response = client.get("/auth/callback") if case == "no parameters" else finish(client, token, query)
+    assert response.status_code == 403
+    assert 'oidc=""' in response.headers["set-cookie"]
+    assert client.get("/api/session").json()["role"] is None
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_sign_in_callback_replay(sign_in, respx_mock, succeeds):
+    client, token = sign_in
+    query = begin(client)
+    cookie = client.cookies["oidc"]
+    if succeeds:
+        first = finish(client, token, query)
+    else:
+        token("wrong")
+        first = client.get("/auth/callback", params=dict(code="synthetic", state=query["state"][0]))
+    assert first.status_code == (303 if succeeds else 403)
+    assert 'oidc=""' in first.headers["set-cookie"] and "oidc" not in client.cookies
+    exchanges = respx_mock.calls.call_count
+    # Even a browser that kept a copy of the cookie cannot use it again.
+    client.cookies.set("oidc", cookie, domain="testserver.local")
+    assert finish(client, token, query).status_code == 403
+    assert respx_mock.calls.call_count == exchanges
+
+
+def test_sign_in_retry_after_failed_exchange(sign_in, respx_mock):
+    client, token = sign_in
+    query = begin(client)
+    cookie = client.cookies["oidc"]
+    respx_mock.post("https://accounts.google.com/token").respond(400)
+    params = dict(code="rejected", state=query["state"][0])
+    assert client.get("/auth/callback", params=params).status_code == 403
+    # Nothing was issued, so no record of the attempt is kept on the server.
+    assert not client.app.state.auth.used
+    client.cookies.set("oidc", cookie, domain="testserver.local")
+    assert finish(client, token, query).status_code == 303
+
+
 def test_runner(mocker):
     run = mocker.patch("portal.jobs.subprocess.run")
     run.return_value.returncode = 0
@@ -280,6 +384,26 @@ def test_managed_outcome_and_restart_lock(state, monkeypatch, mocker, code, reas
         assert run.call_args.kwargs["env"]["COLLECTOR_PORTAL_JOB"] == "1"
 
 
+@pytest.mark.parametrize("code", [124, -14])
+def test_runner_reports_time_limit(mocker, code):
+    mocker.patch("portal.jobs.subprocess.run").return_value.returncode = code
+    with pytest.raises(subprocess.TimeoutExpired):
+        local_runner("mine", REPO, {}, lock_fd=42)
+
+
+def test_approval_while_repository_is_busy(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    history = History.from_env()
+    rules = cluster_rules([dict(category="testing", rule="Add regression tests", pr_numbers=[1, 2, 3])])
+    digest = write_candidate(history, REPO, rules)
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        with locked(history, REPO):
+            response = c.post(RULES + "/approve", json=dict(rules_hash=digest))
+        assert response.status_code == 409 and "busy" in response.json()["detail"]
+        assert c.post(RULES + "/approve", json=dict(rules_hash=digest)).is_success
+
+
 def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
     import sys
     from portal import worker
@@ -287,9 +411,12 @@ def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
     monkeypatch.setattr(sys, "argv", ["portal.worker", "rules_miner", "mine", "--repo", REPO])
     mocker.patch.object(worker.signal, "signal")
     alarm = mocker.patch.object(worker.signal, "alarm")
+    # A real watchdog would end pytest.
+    watchdog = mocker.patch.object(worker.faulthandler, "dump_traceback_later")
     execute = mocker.patch.object(worker.runpy, "run_module")
     worker.main()
-    alarm.assert_called_once_with(3600)
+    alarm.assert_called_once_with(3480)
+    watchdog.assert_called_once_with(3540, exit=True)
     execute.assert_called_once_with("rules_miner", run_name="__main__", alter_sys=True)
     assert sys.argv == ["rules_miner", "mine", "--repo", REPO]
 

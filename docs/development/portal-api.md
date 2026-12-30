@@ -72,6 +72,9 @@ An empty admin list grants no Workspace administrators. Subject allowlists
 are ignored in this mode. Remove both Workspace settings to return to subject
 allowlists. Sessions do not cross between modes.
 
+A sign-in in progress is held in a signed cookie in that browser for five
+minutes. Restarting the portal ends sign-ins in progress, so start again.
+
 Test both roles before setting `PORTAL_AUTH=oidc` or Helm `portal.auth: oidc`.
 Remove admins before reassigning their addresses and restart the portal to
 apply role changes. Existing sessions check the configured role on each
@@ -205,7 +208,12 @@ in editable fields. Checks report missing fields without contacting providers.
 
 Keep `worker.lock` in the state directory on a POSIX filesystem supporting
 `flock`. The API reserves the lock before accepting a local run. The child
-inherits it and sets its own one-hour alarm. If the API crashes, a restarted
+inherits it and sets its own 58-minute alarm. At that limit, or on SIGTERM, it
+releases its repository lease and exits, with code 124 or 143. It has 60 seconds
+for that cleanup before it is ended regardless. A job blocked where it cannot
+handle the limit is ended after 59 minutes without cleanup and is reported as
+failed. Scheduled and Kubernetes jobs do the same. Kubernetes jobs use a
+`podFailurePolicy` to report the time limit. If the API crashes, a restarted
 service records the interrupted run as failed because its outcome is unknown.
 The child may still finish writes. New jobs receive HTTP 409 until it exits.
 Never remove the lock file to clear a busy state.

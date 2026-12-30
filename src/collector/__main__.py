@@ -116,7 +116,9 @@ def _portable(cfg: Config) -> None:
 
 
 def main() -> None:
-    signal.signal(signal.SIGTERM, _stop_on_sigterm)
+    # The portal worker installs its own handler, which also bounds cleanup. Keep it.
+    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, _stop_on_sigterm)
     # Established AWS deployments report even configuration failures to CloudWatch.
     try:
         cfg = None if legacy_managed_env() else _read_config()

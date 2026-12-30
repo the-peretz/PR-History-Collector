@@ -5,15 +5,18 @@ import re
 import secrets
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .state import now
+
+SIGN_IN_SECONDS = 300
 
 
 def secret(name):
@@ -111,7 +114,11 @@ class Auth:
             self.source = f"workspace:{self.domain}:{self.client}"
         elif self.admins:
             raise RuntimeError("OIDC_ADMIN_EMAILS requires OIDC_GOOGLE_WORKSPACE_DOMAIN")
-        self.pending = {}
+        # Sign-in state lives in a cookie signed with this key, so a restart ends sign-ins in progress.
+        self.key = secrets.token_bytes(32)
+        # States whose code was, or is being, exchanged. Only a successful exchange stays until expiry.
+        self.used = {}
+        self.discovery = (0, None)
         self.lock = Lock()
         if self.issuer:
             if not (
@@ -220,9 +227,10 @@ class Auth:
         app.get("/auth/login")(self.start)
         app.get("/auth/callback")(self.callback)
 
-    def start(self):
-        if not self.issuer:
-            raise HTTPException(404, "OIDC disabled")
+    def discover(self):
+        expires, meta = self.discovery
+        if monotonic() < expires:
+            return meta
         try:
             result = httpx.get(self.issuer.rstrip("/") + "/.well-known/openid-configuration", timeout=10)
             meta = result.raise_for_status().json()
@@ -232,15 +240,17 @@ class Auth:
                 raise ValueError
         except Exception:
             raise HTTPException(502, "Check OIDC discovery") from None
+        self.discovery = (monotonic() + SIGN_IN_SECONDS, meta)
+        return meta
+
+    def start(self):
+        if not self.issuer:
+            raise HTTPException(404, "OIDC disabled")
+        meta = self.discover()
         verifier = secrets.token_urlsafe(48)
         state = secrets.token_urlsafe()
         nonce = secrets.token_urlsafe()
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        with self.lock:
-            self.pending = {k: v for k, v in self.pending.items() if v[0] > now()}
-            if len(self.pending) >= 256:
-                raise HTTPException(429, "Try again later")
-            self.pending[state] = (now() + 300, meta, nonce, verifier)
         query = urlencode(
             dict(
                 client_id=self.client,
@@ -254,18 +264,44 @@ class Auth:
             )
         )
         response = RedirectResponse(meta["authorization_endpoint"] + "?" + query, 303)
-        response.set_cookie("oidc", state, httponly=True, secure=self.secure, samesite="lax", max_age=300)
+        flow = dict(state=state, nonce=nonce, verifier=verifier, exp=now() + SIGN_IN_SECONDS)
+        response.set_cookie(
+            "oidc",
+            jwt.encode(flow, self.key, algorithm="HS256"),
+            httponly=True,
+            secure=self.secure,
+            samesite="lax",
+            max_age=SIGN_IN_SECONDS,
+        )
         return response
 
-    def callback(self, request: Request, state: str, code: str):
+    def callback(self, request: Request, state: str = "", code: str = ""):
+        try:
+            response = self.complete(request, state, code)
+        except HTTPException as exc:
+            response = JSONResponse({"detail": exc.detail}, exc.status_code)
+        response.delete_cookie("oidc")
+        return response
+
+    def complete(self, request, state, code):
         denied = HTTPException(403, "OIDC sign-in denied")
-        if not equal(request.cookies.get("oidc", ""), state):
+        try:
+            flow = jwt.decode(
+                request.cookies.get("oidc", ""),
+                self.key,
+                algorithms=["HS256"],
+                options={"require": ["exp", "state", "nonce", "verifier"]},
+            )
+        except jwt.InvalidTokenError:
+            raise denied from None
+        if not code or not equal(flow["state"], state):
             raise denied
+        meta, nonce, verifier = self.discover(), flow["nonce"], flow["verifier"]
         with self.lock:
-            flow = self.pending.pop(state, None)
-        if not flow or flow[0] <= now():
-            raise denied
-        _, meta, nonce, verifier = flow
+            self.used = {key: expires for key, expires in self.used.items() if expires > now()}
+            if state in self.used:
+                raise denied
+            self.used[state] = flow["exp"]
         try:
             data = dict(
                 client_id=self.client,
@@ -277,6 +313,12 @@ class Auth:
             if credential := secret("OIDC_CLIENT_SECRET"):
                 data["client_secret"] = credential
             token = httpx.post(meta["token_endpoint"], data=data, timeout=10).raise_for_status().json()["id_token"]
+        except Exception:
+            # Nothing was issued, so no record is needed.
+            with self.lock:
+                self.used.pop(state, None)
+            raise denied from None
+        try:
             keys = httpx.get(meta["jwks_uri"], timeout=10).raise_for_status().json()["keys"]
             kid = jwt.get_unverified_header(token)["kid"]
             (key,) = [k for k in keys if k.get("kid") == kid and k.get("use", "sig") == "sig" and k["kty"] == "RSA"]
@@ -314,6 +356,5 @@ class Auth:
         except Exception:
             raise denied from None
         response = RedirectResponse("/", 303)
-        response.delete_cookie("oidc")
         self.issue(response, username, role, self.source)
         return response

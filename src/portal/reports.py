@@ -13,6 +13,9 @@ from time import monotonic
 from providers.storage.filesystem import FileStore
 from rules_miner.rules_store import _verified, approved_rules
 
+# Jobs are limited to an hour, so an older "running" record was left behind. The margin covers clock skew.
+ACTIVE_SECONDS = 3600 + 300
+
 
 def pr_count(history, repo):
     return history.count(repo)
@@ -82,10 +85,16 @@ def stored_run(history, run_id):
     }
 
 
-def stored_runs(history):
+def recently_started(started):
+    if not started:
+        return False
+    return abs((datetime.now(UTC) - datetime.fromisoformat(started)).total_seconds()) <= ACTIVE_SECONDS
+
+
+def stored_runs(history, known=lambda run_id: None):
     for key in history.store.iter_keys("_runs/"):
         if key.startswith("_runs/") and key.endswith(".json"):
-            if record := stored_run(history, key[6:-5]):
+            if record := known(key[6:-5]) or stored_run(history, key[6:-5]):
                 yield record
 
 
@@ -183,7 +192,7 @@ def directory_stamp(store):
 
 
 class Snapshot:
-    def __init__(self, history, jobs, active):
+    def __init__(self, history, jobs, active, previous=None):
         # An empty SQLite filename creates a private temporary database deleted on close.
         self.db = sqlite3.connect("", check_same_thread=False)
         self.active = active
@@ -193,16 +202,23 @@ class Snapshot:
                 self.db.execute(
                     "CREATE TABLE runs(started TEXT, id TEXT, summary TEXT, PRIMARY KEY(started,id)) WITHOUT ROWID"
                 )
+                self.db.execute("CREATE INDEX ids ON runs(id)")
                 self.latest = {}
-                self.costs = breakdown(track_statuses(self._summaries(history), jobs, self.latest))
+                self.costs = breakdown(track_statuses(self._summaries(history, previous), jobs, self.latest))
         except BaseException:
             self.db.close()
             raise
         self.expires = monotonic() + (5 if self.active else 60)
 
-    def _summaries(self, history):
-        for record in stored_runs(history):
-            self.active |= record["status"] == "running"
+    def finished(self, run_id):
+        """Finished records do not change, so a rebuild can take them from here instead of storage."""
+        row = self.db.execute("SELECT summary FROM runs WHERE id=?", (run_id,)).fetchone()
+        if row and (record := json.loads(row[0]))["status"] != "running":
+            return record
+
+    def _summaries(self, history, previous):
+        for record in stored_runs(history, *([previous.finished] if previous else [])):
+            self.active |= record["status"] == "running" and recently_started(record["started_at"])
             self.db.execute(
                 "INSERT INTO runs VALUES (?,?,?)",
                 (record["started_at"] or "", record["run_id"], json.dumps(record)),
@@ -242,7 +258,9 @@ class RunIndex:
                 else:
                     jobs = db.execute("SELECT * FROM runs JOIN repos USING(repo) ORDER BY id").fetchall()
             if jobs is not None:
-                fresh = Snapshot(history, jobs, bool(last and last["status"] == "running"))
+                # Records carry over only within the same storage and scope.
+                previous = self.snapshot if self.snapshot and key[:2] == self.key[:2] else None
+                fresh = Snapshot(history, jobs, bool(last and last["status"] == "running"), previous)
                 if self.snapshot:
                     self.snapshot.db.close()
                 self.snapshot, self.key = fresh, key

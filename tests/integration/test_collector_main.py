@@ -78,6 +78,7 @@ def process_globals(monkeypatch):
     handlers: dict = {}
     logging_calls: list[dict] = []
     monkeypatch.setattr(signal, "signal", lambda sig, handler: handlers.__setitem__(sig, handler) or signal.SIG_DFL)
+    monkeypatch.setattr(signal, "getsignal", lambda sig: handlers.get(sig, signal.SIG_DFL))
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: logging_calls.append(kwargs))
     return types.SimpleNamespace(handlers=handlers, logging_calls=logging_calls)
 
@@ -187,6 +188,16 @@ def test_sigterm_handler_is_registered_and_raises_system_exit_143(wired, monkeyp
     with pytest.raises(SystemExit) as exc:
         handler(signal.SIGTERM, None)
     assert exc.value.code == 143
+
+
+def test_a_sigterm_handler_installed_by_the_caller_is_kept(wired, monkeypatch, process_globals):
+    def worker_stop(signum, frame):
+        pass
+
+    process_globals.handlers[signal.SIGTERM] = worker_stop
+    _run_patch(monkeypatch, CapturingRun(result={"run_failed": False}))
+    entry.main()
+    assert process_globals.handlers[signal.SIGTERM] is worker_stop
 
 
 def test_sigterm_during_collection_still_runs_the_finally_and_emits_run_failed(wired, monkeypatch, process_globals):
