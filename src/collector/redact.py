@@ -45,8 +45,9 @@ _LIT = r"(?:[bBrRuUfF]{1,2})?"
 _URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.\-]{0,30}://(?P<v>[^\s:/@]*:[^\s/]+)@")
 _DQ = re.compile(_KEY + _LIT + r'(?P<bs>\\*)"(?P<v>[^"\r\n]+)"')
 _SQ = re.compile(_KEY + _LIT + r"(?P<bs>\\*)'(?P<v>[^'\r\n]+)'")
-# Unclosed quote, or a closed one the closed-quote rules skipped: take everything to the end of the line.
-_UNCLOSED = re.compile(_KEY + r"""(?P<q>[bBrRuUfF]{0,2}\\*["'])(?P<v>[^\r\n]*)""")
+# Key and opening quote of an unclosed value, or of a closed one the closed-quote rules skipped.
+_UNCLOSED = re.compile(_KEY + r"""(?P<q>[bBrRuUfF]{0,2}\\*["'])""")
+_EOL = re.compile(r"[\r\n]")
 # Unquoted value: a bare literal prefix followed by a quote is left to the quoted rules.
 _UQ = re.compile(_KEY + r"(?P<s>(?:bearer|basic|token)\s+)?(?P<v>(?![bBrRuUfF]{1,2}\\*[\"']|\\+[\"'])[^\s\"']+)")
 
@@ -118,54 +119,86 @@ def _sub_quoted(pattern: re.Pattern[str], text: str) -> tuple[str, int]:
     return pattern.sub(repl, text), count
 
 
-def _find_closer(v: str, qc: str, opener_run: int) -> int:
+def _find_closer(text: str, start: int, end: int, qc: str, opener_run: int) -> int:
     # The closer is the first quote whose preceding backslash run is as long as the opener's. A quote with a
     # different run is an escaped quote inside the value, and after a plain opener a doubled quote is skipped SQL style.
     # The cursor only moves forward and each backslash run is counted once, so the scan is linear.
-    pos = 0
+    pos = start
     while True:
-        i = v.find(qc, pos)
+        i = text.find(qc, pos, end)
         if i < 0:
             return -1
         j = i
-        while j > pos and v[j - 1] == "\\":
+        while j > pos and text[j - 1] == "\\":
             j -= 1
         if i - j == opener_run:
-            if opener_run or v[i + 1 : i + 2] != qc:
+            if opener_run or text[i + 1 : i + 2] != qc:
                 return i
             pos = i + 2
         else:
             pos = i + 1
 
 
-def _sub_unclosed(text: str) -> tuple[str, int]:
-    count = 0
+# (start, end, kept scheme word): text[start:end] becomes the kept word plus PLACEHOLDER.
+_Span = tuple[int, int, str]
 
-    def repl(m: re.Match[str]) -> str:
-        nonlocal count
-        v = m.group("v")
+
+def _quoted_spans(text: str, every_value: bool) -> list[_Span]:
+    # every_value=False takes only the first match on each line; True goes on after each closing quote.
+    spans: list[_Span] = []
+    pos = 0
+    line_end = -1
+    while True:
+        m = _UNCLOSED.search(text, pos)
+        if m is None:
+            return spans
+        start = m.end()
+        if start > line_end:
+            # Looked up once per line, so many values on one line do not rescan it.
+            eol = _EOL.search(text, start)
+            line_end = eol.start() if eol else len(text)
         qc = m.group("q")[-1]
         opener_run = m.group("q").count("\\")
-        closer = _find_closer(v, qc, opener_run)
+        closer = _find_closer(text, start, line_end, qc, opener_run)
         # A quote directly followed by a letter or digit is an apostrophe inside the value, not a closer.
-        is_closer = closer >= 0 and not (closer + 1 < len(v) and v[closer + 1].isalnum())
-        # With an escaped opener the backslashes in front of the closing quote belong to the closer.
-        body = v[:closer].rstrip("\\") if opener_run else v[:closer]
+        is_closer = closer >= 0 and not (closer + 1 < line_end and text[closer + 1].isalnum())
+        body = ""
+        if is_closer:
+            # With an escaped opener the backslashes in front of the closing quote belong to the closer.
+            body = text[start:closer].rstrip("\\") if opener_run else text[start:closer]
         if is_closer and not _NESTED.search(body):
             # Closed by a quote of the same type: redact only the body and leave the rest of the line to later rules.
-            keep, rest = _split_scheme(body)
-            if _rest_is_noise(rest):
-                return m.group(0)
-            count += 1
-            return _replace_group(m, "v", keep + PLACEHOLDER + v[len(body) :])
-        # Unclosed, or a keyword assignment inside: redact to the end of the line.
-        keep, rest = _split_scheme(v)
-        if _rest_is_noise(rest):
-            return m.group(0)
-        count += 1
-        return _replace_group(m, "v", keep + PLACEHOLDER)
+            pos = closer + 1 if every_value else line_end
+        else:
+            # Unclosed, or a keyword assignment inside: redact to the end of the line.
+            body = text[start:line_end]
+            pos = line_end
+        keep, rest = _split_scheme(body)
+        if not _rest_is_noise(rest):
+            spans.append((start, start + len(body), keep))
 
-    return _UNCLOSED.sub(repl, text), count
+
+def _apply(text: str, spans: list[_Span]) -> str:
+    # Overlapping spans are merged, so everything any of them covers is redacted.
+    merged: list[_Span] = []
+    for start, end, keep in sorted(spans):
+        if merged and start < merged[-1][1]:
+            first, last, kept = merged[-1]
+            merged[-1] = (first, max(last, end), kept if start >= first + len(kept) else "")
+        else:
+            merged.append((start, end, keep))
+    parts: list[str] = []
+    copied = 0
+    for start, end, keep in merged:
+        parts += (text[copied:start], keep, PLACEHOLDER)
+        copied = end
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _sub_unclosed(text: str) -> tuple[str, int]:
+    spans = _quoted_spans(text, every_value=False)
+    return _apply(text, spans), len(spans)
 
 
 def _sub_url(text: str) -> tuple[str, int]:
@@ -182,19 +215,20 @@ def _sub_url(text: str) -> tuple[str, int]:
     return _URL.sub(repl, text), count
 
 
-def _sub_unquoted(text: str) -> tuple[str, int]:
-    count = 0
-
-    def repl(m: re.Match[str]) -> str:
-        nonlocal count
+def _unquoted_spans(text: str) -> list[_Span]:
+    spans: list[_Span] = []
+    for m in _UQ.finditer(text):
         v = m.group("v")
         # The whole run is decided here, so a value that runs on into the next key=value pair is redacted too.
-        if _already_redacted(v) or _CODE.fullmatch(v):
-            return m.group(0)
-        count += 1
-        return _replace_group(m, "v", PLACEHOLDER)
+        if not (_already_redacted(v) or _CODE.fullmatch(v)):
+            spans.append((*m.span("v"), ""))
+    return spans
 
-    return _UQ.sub(repl, text), count
+
+def _sub_unquoted_and_later_quoted(text: str) -> tuple[str, int]:
+    # Both rules read the same text and their spans are applied together, so neither changes what the other matches.
+    spans = _unquoted_spans(text) + _quoted_spans(text, every_value=True)
+    return _apply(text, spans), len(spans)
 
 
 def _sub_jwt(text: str) -> tuple[str, int]:
@@ -262,7 +296,7 @@ def redact(text: str) -> tuple[str, int]:
         lambda t: _sub_quoted(_DQ, t),
         lambda t: _sub_quoted(_SQ, t),
         _sub_unclosed,
-        _sub_unquoted,
+        _sub_unquoted_and_later_quoted,
     ):
         out, n = step(out)
         count += n
