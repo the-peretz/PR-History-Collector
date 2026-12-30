@@ -279,3 +279,16 @@ def test_bedrock_reads_only_text_blocks(monkeypatch, mocker):
     runtime.converse.return_value = {**response, "output": {"message": {"content": [reasoning]}}}
     with pytest.raises(RuntimeError):
         model.generate("hi", 2)
+
+
+@pytest.mark.parametrize(
+    "provider,field", [("openai", "max_completion_tokens"), ("gateway", "max_tokens"), ("ollama", "max_tokens")]
+)
+def test_output_limit_field(monkeypatch, respx_mock, provider, field):
+    configure(monkeypatch, provider)
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+    monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
+    route = respx_mock.post().respond(json=reply())
+    generator_from_env().generate("input", 5)
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"model": "demo", "messages": [{"role": "user", "content": "input"}], field: 5}

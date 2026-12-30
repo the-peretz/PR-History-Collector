@@ -65,6 +65,8 @@ class _Model:
         self.model = _required(prefix + "_MODEL")
         self.headers = {}
         self.runtime = None
+        # OpenAI's reasoning models reject max_tokens. Gateways and Ollama commonly know only that name.
+        self.limit_field = "max_completion_tokens" if provider == "openai" else "max_tokens"
         if provider == "bedrock":
             self.budget = Budget(prefix)
             import boto3
@@ -124,7 +126,8 @@ class _Model:
             text = "".join(block["text"] for block in result["output"]["message"]["content"] if "text" in block)
             inputs, outputs = _usage(result["usage"], bedrock=True)
         else:
-            result = self._post("/chat/completions", messages=[{"role": "user", "content": prompt}], max_tokens=maximum)
+            messages = [{"role": "user", "content": prompt}]
+            result = self._post("/chat/completions", messages=messages, **{self.limit_field: maximum})
             (choice,) = result["choices"]
             if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
                 raise ValueError
