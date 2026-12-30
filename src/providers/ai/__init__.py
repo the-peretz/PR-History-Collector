@@ -9,12 +9,23 @@ import httpx
 from core.ai import Embedder, Generation, Generator
 from .budget import Budget
 
+# Interactive review and embeddings keep this limit: the review advisor itself gives up after 80 seconds.
+REQUEST_TIMEOUT = 60
+
 
 def _required(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         raise ValueError(f"{name} is required")
     return value
+
+
+def batch_timeout() -> int:
+    """Seconds mining and evaluation wait for one reply, which can run to thousands of tokens."""
+    raw = os.getenv("AI_TIMEOUT_SECONDS", "").strip() or "600"
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
+        raise ValueError("AI_TIMEOUT_SECONDS must be a whole number from 1 to 3600")
+    return int(raw)
 
 
 def _endpoint(provider: str) -> tuple[str, bool]:
@@ -61,7 +72,8 @@ def _vector(values: list) -> list[float]:
 
 
 class _Model:
-    def __init__(self, provider: str, prefix: str):
+    def __init__(self, provider: str, prefix: str, timeout: int = REQUEST_TIMEOUT):
+        self.timeout = timeout
         self.model = _required(prefix + "_MODEL")
         self.headers = {}
         self.runtime = None
@@ -78,7 +90,7 @@ class _Model:
                     region_name=os.getenv("AWS_REGION", "us-east-1"),
                     config=Config(
                         connect_timeout=5,
-                        read_timeout=60,
+                        read_timeout=timeout,
                         retries={"total_max_attempts": 1},
                         ignore_configured_endpoint_urls=True,
                     ),
@@ -101,7 +113,7 @@ class _Model:
             self.base + path,
             headers=self.headers,
             json={"model": self.model, **body},
-            extensions={"timeout": httpx.Timeout(60, connect=5).as_dict()},
+            extensions={"timeout": httpx.Timeout(self.timeout, connect=5).as_dict()},
         )
         with httpx.HTTPTransport(trust_env=False, retries=0) as transport:
             response = transport.handle_request(request)
@@ -184,9 +196,9 @@ class _Embedder(_Model):
         return self._call(text)
 
 
-def generator_from_env() -> Generator | None:
+def generator_from_env(*, timeout: int = REQUEST_TIMEOUT) -> Generator | None:
     provider = os.getenv("AI_PROVIDER", "none")
-    return None if provider == "none" else _Generator(provider, "AI")
+    return None if provider == "none" else _Generator(provider, "AI", timeout)
 
 
 def embedder_from_env() -> Embedder | None:

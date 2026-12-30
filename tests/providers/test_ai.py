@@ -292,3 +292,53 @@ def test_output_limit_field(monkeypatch, respx_mock, provider, field):
     generator_from_env().generate("input", 5)
     body = json.loads(route.calls.last.request.content)
     assert body == {"model": "demo", "messages": [{"role": "user", "content": "input"}], field: 5}
+
+
+def test_request_timeout_reaches_clients(monkeypatch, respx_mock, mocker):
+    configure(monkeypatch)
+    route = respx_mock.post().respond(json=reply())
+    for kwargs, expected in [({}, 60), ({"timeout": 900}, 900)]:
+        generator_from_env(**kwargs).generate("input", 5)
+        limits = dict(connect=5, read=expected, write=expected, pool=expected)
+        assert route.calls.last.request.extensions["timeout"] == limits
+    configure(monkeypatch, "bedrock")
+    client = mocker.patch.object(boto3, "client")
+    for kwargs, expected in [({}, 60), ({"timeout": 900}, 900)]:
+        generator_from_env(**kwargs)
+        config = client.call_args.kwargs["config"]
+        assert (config.connect_timeout, config.read_timeout) == (5, expected)
+
+
+@pytest.mark.parametrize("raw,expected", [(None, 600), ("", 600), ("1", 1), ("3600", 3600)])
+def test_mining_timeout(monkeypatch, mocker, raw, expected):
+    from rules_miner.mining import require_model
+
+    configure(monkeypatch, "bedrock")
+    if raw is not None:
+        monkeypatch.setenv("AI_TIMEOUT_SECONDS", raw)
+    client = mocker.patch.object(boto3, "client")
+    require_model()
+    assert client.call_args.kwargs["config"].read_timeout == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "3601", "-1", "1.5", "1_0", "ten"])
+def test_invalid_mining_timeout(monkeypatch, raw):
+    from rules_miner.mining import require_model
+
+    configure(monkeypatch)
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", raw)
+    with pytest.raises(ValueError, match="AI_TIMEOUT_SECONDS must be a whole number from 1 to 3600"):
+        require_model()
+
+
+def test_review_and_embeddings_ignore_timeout_setting(monkeypatch, mocker):
+    from mcp_server.server import make_tool_impls
+
+    configure(monkeypatch, "bedrock")
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "900")
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    client = mocker.patch.object(boto3, "client")
+    make_tool_impls(mocker.Mock(), mocker.Mock())
+    assert client.call_args.kwargs["config"].read_timeout == 60
+    embedder_from_env()
+    assert client.call_args.kwargs["config"].read_timeout == 60

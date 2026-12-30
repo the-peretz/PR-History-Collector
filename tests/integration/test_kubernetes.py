@@ -31,6 +31,7 @@ def cluster(monkeypatch, tmp_path):
         AI_BUDGET_USD="1",
         AI_INPUT_USD_PER_MILLION="1",
         AI_OUTPUT_USD_PER_MILLION="2",
+        AI_TIMEOUT_SECONDS="900",
         PORTAL_BOOTSTRAP_SECRET="sensitive",
         AWS_ROLE_ARN="sensitive",
     ).items():
@@ -70,6 +71,7 @@ def test_launch_and_restart(cluster):
     env = {item["name"]: item for item in container["env"]}
     assert env["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="credentials", key="OPENAI_API_KEY")
     assert env["AI_MODEL"]["value"] == "custom" and env["S3_BUCKET"]["value"] == "history"
+    assert env["AI_TIMEOUT_SECONDS"]["value"] == "900"
     for forbidden in ["sensitive", "AWS_SECRET", "GITHUB_", "PGVECTOR", "PORTAL_", "AWS_ROLE"]:
         assert forbidden not in json.dumps(spec)
     state = State()

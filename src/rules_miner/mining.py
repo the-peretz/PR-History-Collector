@@ -9,7 +9,7 @@ from .reporting import Counts
 
 
 def require_model():
-    model = ai.generator_from_env()
+    model = ai.generator_from_env(timeout=ai.batch_timeout())
     if model is None:
         raise ValueError("Set AI_PROVIDER to enable mining")
     return model

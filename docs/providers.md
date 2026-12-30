@@ -110,6 +110,12 @@ further paid calls on that adapter. Model requests have no automatic retries.
 Prices and framing estimates can differ from actual charges. Use provider
 controls for account-wide limits.
 
+Mining and evaluation wait up to `AI_TIMEOUT_SECONDS` for each model reply,
+a whole number from 1 to 3600 with a default of 600. AI review and embedding
+requests always use 60 seconds. A request that times out may still be billed.
+Portal and scheduled cluster jobs stop within one hour in total, whatever this
+setting says.
+
 ### LLM gateway and Bedrock
 
 Choose the two providers independently. `AI_PROVIDER` controls rule extraction,
