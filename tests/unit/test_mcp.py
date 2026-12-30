@@ -6,6 +6,8 @@ import pytest
 from core.history import History
 from mcp_server.server import make_tool_impls
 from mcp_server.budget import apply_budget
+from mcp_server.lake import shape_pr_record
+from mcp_server.review import review_excerpt
 
 
 @pytest.fixture
@@ -334,3 +336,13 @@ def test_global_search_rechecks_registry(monkeypatch):
         search("fix")
     assert calls == ["example/lib"]
     assert search("fix") == []
+
+
+def test_authors_recorded_as_bots_are_summarised_and_not_excerpted():
+    app = {"author": "example-reviewer-app", "author_is_bot": True, "body": "app noise", "state": "COMMENTED"}
+    record = dict(number=3, reviews=[app], conversation_comments=[app], review_threads=[{"comments": [app]}])
+    shaped = shape_pr_record(record, include_diff=False)
+    assert shaped["reviews"] == [] and shaped["conversation_comments"] == []
+    assert shaped["review_threads"][0]["comments"] == []
+    assert shaped["bot_reviews"]["count"] == 1 and shaped["bot_comments"]["count"] == 2
+    assert review_excerpt(record) == ""

@@ -56,3 +56,9 @@ def test_holdout_asks_drops_bots_and_author():
     )
     asks = holdout_asks([record])
     assert asks == [{"pr": 7, "ask": "add tests"}, {"pr": 7, "ask": "update changelog"}]
+
+
+def test_holdout_asks_drops_authors_recorded_as_bots():
+    app = {"author": "example-reviewer-app", "author_is_bot": True, "body": "app noise"}
+    record = {"number": 7, "author": "writer", "reviews": [app], "review_threads": [{"comments": [app]}]}
+    assert holdout_asks([record]) == []

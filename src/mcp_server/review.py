@@ -10,11 +10,11 @@ from review_advisor.advisor import MAX_FILES, MAX_PATCH_CHARS, MAX_PATH_CHARS, M
 
 def review_excerpt(record):
     for review in record.get("reviews", [])[:10]:
-        if review.get("body") and not is_bot(review.get("author")):
+        if review.get("body") and not is_bot(review.get("author"), review.get("author_is_bot")):
             return redact(review["body"])[0][:300]
     for thread in record.get("review_threads", [])[:5]:
         for comment in thread.get("comments", [])[:5]:
-            if comment.get("body") and not is_bot(comment.get("author")):
+            if comment.get("body") and not is_bot(comment.get("author"), comment.get("author_is_bot")):
                 return redact(comment["body"])[0][:300]
     return ""
 

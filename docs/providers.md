@@ -62,6 +62,10 @@ a crash. Avoid overlapping long jobs beyond that lease. Large diffs may use
 partial file patches or be marked unavailable. Nested GitHub lists such as
 reviews and comments have query limits.
 
+When file patches are missing because GitHub refused a later page or the page
+limit was reached, the record's `truncated` list includes `diff`. Temporary
+errors leave the pull request for a later run.
+
 ## Handling repository content
 
 Redaction is best effort. Pattern matching can miss secrets and remove harmless
@@ -165,7 +169,9 @@ a private deployment override. A gateway that implements inference without
 Configure history access and opt in to generation above. Mining sends bounded
 review text, inline diff context, titles and marked CI fixes to the selected
 model. It excludes bot reviews and author replies. Review the evidence yourself
-before approving. A model can cite a real PR and still misunderstand it.
+before approving. Records store whether GitHub reports each author as a bot.
+Records saved by earlier versions lack this and only a few bot logins are
+recognized in them. Run a backfill to add the author type. A model can cite a real PR and still misunderstand it.
 
 ```sh
 rules-miner mine --repo example/widgets

@@ -6,6 +6,8 @@ import respx
 
 from collector.github_auth import TokenProvider
 from collector.github_client import DiffUnavailable, GitHubClient, GitHubGraphQLError
+from collector.queries import PR_PAGE_QUERY
+from core.contracts import PartialDiff
 
 TEST_PRIVATE_KEY: str
 TOKEN_URL = "https://api.github.com/app/installations/987654/access_tokens"
@@ -703,27 +705,197 @@ def test_get_pull_files_patch_warns_when_max_pages_truncates(caplog):
 
 
 @respx.mock
-def test_get_pull_files_patch_keeps_earlier_pages_when_a_later_page_fails(caplog):
+def test_get_pull_files_patch_keeps_earlier_pages_after_a_later_permanent_refusal(caplog):
     _mock_token()
     respx.get(FILES_URL).mock(
         side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(404, text="gone")]
     )
     gh, http, _ = _client()
-    with caplog.at_level(logging.WARNING):
+    with http, caplog.at_level(logging.WARNING):
         text = gh.get_pull_files_patch("example", "widgets", 7)
-    http.close()
+    assert isinstance(text, PartialDiff)
     assert text.count("diff --git") == 100
     assert "files_patch_partial" in caplog.text
+
+
+@pytest.mark.parametrize("failure", [httpx.Response(502), httpx.ReadTimeout("t")])
+@respx.mock
+def test_get_pull_files_patch_later_transient_failure_propagates(failure):
+    _mock_token()
+    respx.get(FILES_URL).mock(side_effect=[httpx.Response(200, json=_files_page(100))] + [failure] * 5)
+    gh, http, _ = _client()
+    with http, pytest.raises(httpx.HTTPError):
+        gh.get_pull_files_patch("example", "widgets", 7)
+
+
+@pytest.mark.parametrize("last,partial", [(100, True), (99, False)])
+@respx.mock
+def test_get_pull_files_patch_marks_max_pages_as_partial(last, partial):
+    _mock_token()
+    respx.get(FILES_URL).mock(
+        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(200, json=_files_page(last, 100))]
+    )
+    gh, http, _ = _client()
+    with http:
+        text = gh.get_pull_files_patch("example", "widgets", 7, max_pages=2)
+    assert isinstance(text, PartialDiff) is partial
 
 
 @respx.mock
 def test_partial_file_patch_logs_only_exception_type(caplog):
     _mock_token()
     respx.get(FILES_URL).mock(
-        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.HTTPError("private request details")]
+        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(404, text="private details")]
     )
     gh, http, _ = _client()
     with http:
         gh.get_pull_files_patch("example", "widgets", 7)
-    assert "error=HTTPError" in caplog.text
-    assert "private request details" not in caplog.text
+    assert "error=DiffUnavailable" in caplog.text
+    assert "private details" not in caplog.text
+
+
+def _reviewer_error(path=("repository", "pullRequests", "nodes", 0, "reviewRequests", "nodes", 0, "requestedReviewer")):
+    return {"type": "FORBIDDEN", "path": list(path), "message": "Resource not accessible by integration"}
+
+
+@respx.mock
+def test_graphql_keeps_data_when_only_requested_reviewers_are_hidden(caplog):
+    _mock_token()
+    body = {"data": {"ok": True}, "errors": [_reviewer_error(), _reviewer_error()]}
+    route = respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(200, json=body))
+    gh, http, _ = _client()
+    with http, caplog.at_level(logging.WARNING):
+        assert gh.graphql("query{}", {}) == {"ok": True}
+    assert route.call_count == 1
+    assert "graphql_reviewers_hidden count=2" in caplog.text
+    assert "not accessible" not in caplog.text
+
+
+@respx.mock
+def test_graphql_hidden_reviewers_on_last_quota_request_is_not_a_rate_limit():
+    _mock_token()
+    route = respx.post(GRAPHQL_URL).mock(
+        return_value=httpx.Response(
+            200,
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"},
+            json={"data": {"ok": True}, "errors": [_reviewer_error()]},
+        )
+    )
+    gh, http, sleeps = _client()
+    with http:
+        assert gh.graphql("query{}", {}) == {"ok": True}
+    assert route.call_count == 1
+    assert sleeps == [101.0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"data": None, "errors": [_reviewer_error()]},
+        {"errors": [_reviewer_error()]},
+        {"data": {"ok": True}, "errors": []},
+        {"data": {"ok": True}, "errors": [_reviewer_error(), _reviewer_error(("repository", "pullRequests"))]},
+        {"data": {"ok": True}, "errors": [{"message": "requestedReviewer"}]},
+        {"data": {"ok": True}, "errors": [_reviewer_error(())]},
+        {"data": {"ok": True}, "errors": ["requestedReviewer"]},
+        {"data": {"ok": True}, "errors": [{"path": "requestedReviewer"}]},
+    ],
+)
+@respx.mock
+def test_graphql_other_errors_still_raise(body):
+    _mock_token()
+    respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(200, json=body))
+    gh, http, _ = _client()
+    with http, pytest.raises(GitHubGraphQLError):
+        gh.graphql("query{}", {})
+
+
+def test_listing_reads_only_merged_pull_requests():
+    assert "states: MERGED" in PR_PAGE_QUERY
+
+
+MOVED_DIFF_URL = "https://api.github.com/repositories/42/pulls/7"
+
+
+def _moved(url):
+    return httpx.Response(301, headers={"location": url})
+
+
+@respx.mock
+def test_get_diff_follows_redirect_of_a_renamed_repository():
+    _mock_token()
+    respx.get(DIFF_URL).mock(return_value=_moved(MOVED_DIFF_URL))
+    target = respx.get(MOVED_DIFF_URL).mock(return_value=httpx.Response(200, text="diff --git a b"))
+    gh, http, _ = _client()
+    with http:
+        assert gh.get_diff("example", "widgets", 7) == "diff --git a b"
+    assert target.calls.last.request.headers["authorization"] == "Bearer v1.tok"
+    assert "diff" in target.calls.last.request.headers["accept"]
+
+
+@respx.mock
+def test_redirect_to_another_host_does_not_carry_credentials():
+    _mock_token()
+    respx.get(DIFF_URL).mock(return_value=_moved("https://other.example.com/diff"))
+    target = respx.get("https://other.example.com/diff").mock(return_value=httpx.Response(200, text="d"))
+    gh, http, _ = _client()
+    with http:
+        gh.get_diff("example", "widgets", 7)
+    assert "authorization" not in target.calls.last.request.headers
+
+
+@respx.mock
+def test_token_request_does_not_follow_redirects():
+    respx.post(TOKEN_URL).mock(return_value=_moved("https://other.example.com/token"))
+    target = respx.route(host="other.example.com")
+    gh, http, _ = _client()
+    with http, pytest.raises(httpx.HTTPStatusError):
+        gh.get_diff("example", "widgets", 7)
+    assert not target.called
+
+
+@pytest.mark.parametrize("failure", [httpx.Response(502), httpx.ReadTimeout("t")])
+@respx.mock
+def test_get_diff_failure_after_redirect_is_still_diff_unavailable(failure):
+    _mock_token()
+    respx.get(DIFF_URL).mock(return_value=_moved(MOVED_DIFF_URL))
+    respx.get(MOVED_DIFF_URL).mock(side_effect=[failure] * 5)
+    gh, http, _ = _client()
+    with http, pytest.raises(DiffUnavailable):
+        gh.get_diff("example", "widgets", 7)
+
+
+@respx.mock
+def test_get_pull_files_patch_follows_redirect_and_classifies_the_target():
+    _mock_token()
+    moved = f"{MOVED_DIFF_URL}/files"
+    respx.get(FILES_URL).mock(return_value=_moved(moved))
+    respx.get(moved).mock(
+        side_effect=[httpx.Response(200, json=_files_page(1)), httpx.Response(404, text="gone")]
+    )
+    gh, http, _ = _client()
+    with http:
+        assert gh.get_pull_files_patch("example", "widgets", 7).count("diff --git") == 1
+        with pytest.raises(DiffUnavailable):
+            gh.get_pull_files_patch("example", "widgets", 7)
+
+
+@pytest.mark.parametrize(
+    "name,warnings", [("example/gadgets", 1), ("Example/Widgets", 0), (None, 0)], ids=["renamed", "case", "absent"]
+)
+@respx.mock
+def test_iter_pr_pages_warns_once_when_the_repository_was_renamed(caplog, name, warnings):
+    _mock_token()
+
+    def page(more):
+        repository = {"pullRequests": {"pageInfo": {"hasNextPage": more, "endCursor": "C"}, "nodes": []}}
+        if name:
+            repository["nameWithOwner"] = name
+        return httpx.Response(200, json={"data": {"repository": repository}})
+
+    respx.post(GRAPHQL_URL).mock(side_effect=[page(True), page(False)])
+    gh, http, _ = _client()
+    with http, caplog.at_level(logging.WARNING):
+        assert len(list(gh.iter_pr_pages("example", "widgets", None))) == 2
+    assert caplog.text.count("repo_renamed configured=example/widgets current=example/gadgets") == warnings
+    assert "nameWithOwner" in PR_PAGE_QUERY

@@ -46,8 +46,8 @@ def shape_pr_record(record: dict, include_diff: bool, diff_offset: int = 0, incl
         if include_bot_reviews:
             kept = reviews
         else:
-            kept = [r for r in reviews if not is_bot(r.get("author"))]
-            bots = [r for r in reviews if is_bot(r.get("author"))]
+            kept = [r for r in reviews if not is_bot(r.get("author"), r.get("author_is_bot"))]
+            bots = [r for r in reviews if is_bot(r.get("author"), r.get("author_is_bot"))]
             if bots:
                 out["bot_reviews"] = _summary(bots, with_states=True)
         out["reviews"] = [_cap_comment(r) for r in kept]
@@ -57,8 +57,8 @@ def shape_pr_record(record: dict, include_diff: bool, diff_offset: int = 0, incl
         if include_bot_reviews:
             kept = comments
         else:
-            kept = [c for c in comments if not is_bot(c.get("author"))]
-            bot_comments += [c for c in comments if is_bot(c.get("author"))]
+            kept = [c for c in comments if not is_bot(c.get("author"), c.get("author_is_bot"))]
+            bot_comments += [c for c in comments if is_bot(c.get("author"), c.get("author_is_bot"))]
         out["conversation_comments"] = [_cap_comment(c) for c in kept]
 
     if "review_threads" in out:
@@ -68,8 +68,8 @@ def shape_pr_record(record: dict, include_diff: bool, diff_offset: int = 0, incl
             if include_bot_reviews:
                 kept = t_comments
             else:
-                kept = [c for c in t_comments if not is_bot(c.get("author"))]
-                bot_comments += [c for c in t_comments if is_bot(c.get("author"))]
+                kept = [c for c in t_comments if not is_bot(c.get("author"), c.get("author_is_bot"))]
+                bot_comments += [c for c in t_comments if is_bot(c.get("author"), c.get("author_is_bot"))]
             threads.append(dict(t, comments=[_cap_comment(c) for c in kept]))
         out["review_threads"] = threads
 

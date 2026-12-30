@@ -69,7 +69,7 @@ def holdout_asks(records: list[dict]) -> list[dict]:
             login = item.get("author")
             return (
                 bool(item.get("body"))
-                and not is_bot(login)
+                and not is_bot(login, item.get("author_is_bot"))
                 and _normalise(login).casefold() != _normalise(author).casefold()
             )
 
