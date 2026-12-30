@@ -31,10 +31,10 @@ def test_database(monkeypatch, tmp_path, mocker):
     embed.return_value = [1.0, 0.0]
     history = History(FileStore(tmp_path), ["a/b", "c/b"])
 
-    def save(owner, title):
+    def save(owner, title, number=1):
         history.store.write(
-            f"prs/org={owner}/repo=b/year=2025/1.json",
-            ('{"number":1,"title":"' + title + '"}').encode(),
+            f"prs/org={owner}/repo=b/year=2025/{number}.json",
+            (f'{{"number":{number},"title":"{title}"}}').encode(),
             "application/json",
         )
 
@@ -47,17 +47,43 @@ def test_database(monkeypatch, tmp_path, mocker):
         assert embed.call_count == 3
         main([])
         assert embed.call_count == 3
-        assert len(search(history, "a/b", "example")) == 2
+        assert db.execute("SELECT count(*) FROM pr_chunks WHERE repo='a/b'").fetchone() == (2,)
+        assert len(search(history, "a/b", "example")) == 1
+        assert embed.call_count == 4  # The query is embedded once.
         save("a", "replacement")
         db.execute("ALTER TABLE pr_chunks ADD CHECK (body NOT LIKE '%replacement%')")
         with pytest.raises(SystemExit):
             main(["--repo", "a/b"])
-        assert len(search(history, "a/b", "example")) == 2
+        assert db.execute("SELECT count(*) FROM pr_chunks WHERE repo='a/b'").fetchone() == (2,)
         save("a", "updated")
         main(["--retry"])
         hits = search(history, "a/b", "example")
         assert len(hits) == 1 and "updated" in hits[0]["text"] and hits[0]["score"] == pytest.approx(1.0)
         assert "other" in search(history, "c/b", "example")[0]["text"]
+
+        # PR 2 has many top chunks, PR 3 ties with it, and PR 6 matches best in a later chunk only.
+        def similarity(text):
+            for marker, vector in (("crowd", [1, 0]), ("tied", [1, 0]), ("needle", [1, 0.1]), ("single", [1, 1])):
+                if marker in text:
+                    return vector
+            return [1.0, 0.0] if text == "example" else [0.0, 1.0]
+
+        embed.side_effect = similarity
+        save("a", "crowd " * 2000, 2)
+        save("a", "tied", 3)
+        save("a", "single", 4)
+        save("a", "single", 5)
+        save("a", "y" * 3000 + "needle", 6)
+        main([])  # Already completed, so schedules the new records again.
+        assert db.execute("SELECT count(*) FROM pr_chunks WHERE repo='a/b' AND pr_number=2").fetchone()[0] > 5
+        calls = embed.call_count
+        hits = search(history, "a/b", "example", 5)
+        assert embed.call_count == calls + 1
+        assert [h["pr_number"] for h in hits] == [1, 2, 3, 6, 4]
+        first = "SELECT body FROM pr_chunks WHERE repo='a/b' AND pr_number=2 AND part=0"
+        assert hits[1]["text"] == db.execute(first).fetchone()[0]
+        assert "needle" in hits[3]["text"]
+        assert [h["pr_number"] for h in search(history, "a/b", "example", 20)] == [1, 2, 3, 6, 4, 5]
         monkeypatch.setenv("EMBEDDING_MODEL", "incompatible")
         with pytest.raises(RuntimeError):
             search(history, "a/b", "example")

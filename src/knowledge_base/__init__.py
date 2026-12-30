@@ -9,6 +9,8 @@ from .postgres import Index
 
 
 MAX_QUERY_CHARS = 4096
+# Retrieve ranks chunks and allows at most 100 per call. Ask for all of them so one long PR cannot fill the result.
+BEDROCK_RESULTS = 100
 
 
 def provider():
@@ -56,10 +58,11 @@ class _Bedrock:
             knowledgeBaseId=self.kb,
             retrievalQuery={"text": query},
             retrievalConfiguration={
-                "vectorSearchConfiguration": {"numberOfResults": limit, "filter": {"andAll": filters}}
+                "vectorSearchConfiguration": {"numberOfResults": BEDROCK_RESULTS, "filter": {"andAll": filters}}
             },
         )
-        for hit in result["retrievalResults"][:limit]:
+        best = {}
+        for hit in result["retrievalResults"][:BEDROCK_RESULTS]:
             meta = hit["metadata"]
             number = _integer(meta["pr_number"])
             year = _integer(meta["year"])
@@ -75,7 +78,10 @@ class _Bedrock:
                 or meta.get("x-amz-bedrock-kb-data-source-id", self.source) != self.source
             ):
                 raise ValueError("Invalid Bedrock provenance")
-            yield repo, number, hit["content"]["text"], hit["score"]
+            row = (repo, number, hit["content"]["text"], hit["score"])
+            if number not in best or row[3] > best[number][3]:
+                best[number] = row
+        yield from sorted(best.values(), key=lambda row: -row[3])[:limit]
 
 
 def search_from_env(history: History):
