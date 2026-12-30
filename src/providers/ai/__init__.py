@@ -120,7 +120,8 @@ class _Model:
             )
             if result["stopReason"] != "end_turn":
                 raise ValueError
-            text = "".join(block["text"] for block in result["output"]["message"]["content"])
+            # Reasoning models put blocks without text ahead of the answer.
+            text = "".join(block["text"] for block in result["output"]["message"]["content"] if "text" in block)
             inputs, outputs = _usage(result["usage"], bedrock=True)
         else:
             result = self._post("/chat/completions", messages=[{"role": "user", "content": prompt}], max_tokens=maximum)

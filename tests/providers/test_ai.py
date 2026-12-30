@@ -266,3 +266,16 @@ def test_mining_and_indexing_mixed_providers(monkeypatch, respx_mock, mocker, ch
     else:
         assert runtime.converse.call_args.kwargs["modelId"] == "chat-model"
         runtime.invoke_model.assert_not_called()
+
+
+def test_bedrock_reads_only_text_blocks(monkeypatch, mocker):
+    configure(monkeypatch, "bedrock")
+    runtime = mocker.patch.object(boto3, "client").return_value
+    reasoning = {"reasoningContent": {"reasoningText": {"text": "thinking", "signature": "synthetic"}}}
+    response = {"usage": {"inputTokens": 3, "outputTokens": 1}, "stopReason": "end_turn"}
+    runtime.converse.return_value = {**response, "output": {"message": {"content": [reasoning, {"text": "ok"}]}}}
+    model = generator_from_env()
+    assert model.generate("hi", 2) == Generation("ok", 3, 1)
+    runtime.converse.return_value = {**response, "output": {"message": {"content": [reasoning]}}}
+    with pytest.raises(RuntimeError):
+        model.generate("hi", 2)
