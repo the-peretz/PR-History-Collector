@@ -40,13 +40,22 @@ shift offsets. Within a snapshot, page requests, cost reports and repository
 details make zero additional run object reads or listings. Counts and rules
 are queried separately. Individual run details still read the source object.
 
-A request rebuilds the index after 60 seconds, or 5 seconds when a job or
-stored run was running at build time. Changes to storage configuration, scope,
-the latest portal job ID or status, or local run directory metadata trigger
-an earlier rebuild. External S3 changes and in-place file edits can take until
-expiry to appear. Rebuilds start from scratch so deletions and corrected costs
-are reflected. Requests share a lock during a rebuild. A storage error returns
-503 and the next request retries without exposing partial results.
+A request rebuilds the index after 60 seconds, or 5 seconds when a job was
+running at build time. A stored record marked `running` also shortens the
+expiry, but only if it started within the last 65 minutes. Older records and
+records without a valid start time do not, so a command run directly for longer
+is refreshed every 60 seconds after that. Changes to storage configuration,
+scope, the latest portal job ID or status, or local run directory metadata
+trigger an earlier rebuild. External S3 changes and in-place file edits can
+take until expiry to appear.
+
+A rebuild lists `_runs/` again and reads only new records and records still
+marked `running`. Others are copied from the previous index, so deletions are
+reflected but edits to a finished record, such as a corrected cost, appear only
+after a restart or a change of storage configuration or scope. Requests share a
+lock during a rebuild. A storage error returns 503 and the next request retries
+without exposing partial results. A `RUN_ID` you supply must be unique per run,
+because a finished record that is overwritten is not read again.
 
 SQLite uses a 2 MiB page cache target and can spill summaries to temporary disk.
 Allow space for both the previous and replacement index during a rebuild.

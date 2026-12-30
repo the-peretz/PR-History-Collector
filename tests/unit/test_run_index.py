@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_socket
@@ -90,11 +91,57 @@ def test_shared_index(portal, monkeypatch, filesystem):
     assert (visits, reads) == (10000, 10000)
 
 
+def ago(**delta):
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize(
+    "started,expiry",
+    [(ago(minutes=59), 5), (ago(days=30), 60), (ago(days=-30), 60), (None, 60), ("yesterday", 60)],
+)
+def test_only_recent_running_records_shorten_expiry(portal, monkeypatch, started, expiry):
+    _, client = portal
+    store = Pages()
+    monkeypatch.setattr(api, "make_store", lambda config: store)
+    store.objects["_runs/a.json"] = record(status="running", started_at=started)
+    url = "/api/costs?breakdown=true"
+    assert client.get(url).json()["total"] is None
+    store.objects["_runs/b.json"] = record()
+    monkeypatch.setattr(reports, "monotonic", lambda: 6)
+    assert client.get(url).json()["total"] == (1 if expiry == 5 else None)
+    monkeypatch.setattr(reports, "monotonic", lambda: 61)
+    assert client.get(url).json()["total"] == 1
+
+
+def test_rebuild_reads_only_new_and_running_records(portal, monkeypatch):
+    db, client = portal
+    store = Pages()
+    monkeypatch.setattr(api, "make_store", lambda config: store)
+    store.objects["_runs/done.json"] = record(status="succeeded")
+    store.objects["_runs/gone.json"] = record(status="failed")
+    store.objects["_runs/open.json"] = record(status="running")
+    url = "/api/costs?breakdown=true"
+    assert client.get(url).json()["total"] == 2
+    read, original = [], store.read
+    monkeypatch.setattr(store, "read", lambda key: read.append(key) or original(key))
+    del store.objects["_runs/gone.json"]
+    store.objects["_runs/open.json"] = record(status="succeeded")
+    store.objects["_runs/new.json"] = record(status="succeeded")
+    monkeypatch.setattr(reports, "monotonic", lambda: 61)
+    assert client.get(url).json()["total"] == 3
+    assert sorted(key for key in read if key.startswith("_runs/")) == ["_runs/new.json", "_runs/open.json"]
+    # A different scope starts over.
+    read.clear()
+    db.execute("INSERT INTO repos(repo) VALUES ('example/other')")
+    assert client.get(url).json()["total"] == 3
+    assert len([key for key in read if key.startswith("_runs/")]) == 3
+
+
 def test_rebuilds(portal, monkeypatch):
     db, client = portal
     store = Pages()
     monkeypatch.setattr(api, "make_store", lambda config: store)
-    store.objects["_runs/a.json"] = record(status="running")
+    store.objects["_runs/a.json"] = record(status="running", started_at=ago(minutes=1))
     store.objects["_runs/b.json"] = record(repos=[REPO, "example/private"])
 
     def total():
