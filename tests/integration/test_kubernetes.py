@@ -63,6 +63,8 @@ def test_launch_and_restart(cluster):
     assert (method, path) == ("POST", "/apis/batch/v1/namespaces/history/jobs")
     spec = args["json"]["spec"]
     assert spec["activeDeadlineSeconds"] == 3600 and spec["backoffLimit"] == 0
+    (rule,) = spec["podFailurePolicy"]["rules"]
+    assert rule["action"] == "FailJob" and rule["onExitCodes"]["values"] == [124]
     pod = spec["template"]["spec"]
     assert pod["serviceAccountName"] == "demo-worker" and not pod["automountServiceAccountToken"]
     (container,) = pod["containers"]
@@ -216,3 +218,17 @@ def test_worker_ci_marker_is_operator_only(cluster, monkeypatch, action):
     assert {"name": key, "value": marker} in container["env"]
     monkeypatch.delenv("PORTAL_RUNNER")
     assert environment(action, "org/name", config)[key] == marker
+
+
+@pytest.mark.parametrize("reason", ["DeadlineExceeded", "PodFailurePolicy"])
+def test_time_limit_message(cluster, reason):
+    _, responses = cluster
+    state = State()
+    runner = KubernetesRunner()
+    responses.append(httpx.Response(201))
+    submit(state, runner)
+    condition = {"type": "Failed", "status": "True", "reason": reason}
+    responses.append(httpx.Response(200, json={"status": {"conditions": [condition]}}))
+    runner.reconcile(state)
+    with state.connect() as db:
+        assert db.execute("select message from runs").fetchone()[0] == "Job exceeded the time limit"

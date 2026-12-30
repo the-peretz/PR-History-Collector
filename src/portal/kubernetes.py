@@ -11,6 +11,7 @@ from collector.repo_config import parse_repo
 from .jobs import COMMANDS, worker_command
 from .settings import FIELDS, SECRETS, collector_flags
 from .state import now
+from .worker import DEADLINE_EXIT
 
 
 TOKEN_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
@@ -127,12 +128,18 @@ class KubernetesRunner:
             pod["securityContext"].update(fsGroup=10001, fsGroupChangePolicy="OnRootMismatch")
             pod["volumes"] = [dict(name="history", persistentVolumeClaim=dict(claimName=claim))]
             container["volumeMounts"] = [dict(name="history", mountPath="/history")]
+        # The portal reads only Job conditions, so the worker's own time limit needs a distinct failure reason.
+        codes = dict(containerName="worker", operator="In", values=[DEADLINE_EXIT])
         return dict(
             apiVersion="batch/v1",
             kind="Job",
             metadata=dict(name=dns_label(name)),
             spec=dict(
-                backoffLimit=0, activeDeadlineSeconds=DEADLINE, ttlSecondsAfterFinished=86400, template=dict(spec=pod)
+                backoffLimit=0,
+                activeDeadlineSeconds=DEADLINE,
+                ttlSecondsAfterFinished=86400,
+                podFailurePolicy=dict(rules=[dict(action="FailJob", onExitCodes=codes)]),
+                template=dict(spec=pod),
             ),
         )
 
@@ -167,7 +174,8 @@ class KubernetesRunner:
                     if condition.get("type") == "Complete":
                         return state.finish(row["id"], "")
                     if condition.get("type") == "Failed":
-                        message = TIMEOUT if condition.get("reason") == "DeadlineExceeded" else FAILED
+                        timed_out = condition.get("reason") in ("DeadlineExceeded", "PodFailurePolicy")
+                        message = TIMEOUT if timed_out else FAILED
                         return state.finish(row["id"], message)
         except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
             # Only Kubernetes can confirm termination. An elapsed deadline alone

@@ -2,6 +2,7 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,7 +14,7 @@ from core.history import History
 from portal.api import create_app
 from portal.jobs import local_runner
 from rules_miner.clusterer import cluster_rules
-from rules_miner.rules_store import write_candidate
+from rules_miner.rules_store import locked, write_candidate
 
 REPO = "example/widgets"
 RULES = "/api/repos/" + REPO + "/rules"
@@ -280,6 +281,26 @@ def test_managed_outcome_and_restart_lock(state, monkeypatch, mocker, code, reas
         assert run.call_args.kwargs["env"]["COLLECTOR_PORTAL_JOB"] == "1"
 
 
+@pytest.mark.parametrize("code", [124, -14])
+def test_runner_reports_time_limit(mocker, code):
+    mocker.patch("portal.jobs.subprocess.run").return_value.returncode = code
+    with pytest.raises(subprocess.TimeoutExpired):
+        local_runner("mine", REPO, {}, lock_fd=42)
+
+
+def test_approval_while_repository_is_busy(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    history = History.from_env()
+    rules = cluster_rules([dict(category="testing", rule="Add regression tests", pr_numbers=[1, 2, 3])])
+    digest = write_candidate(history, REPO, rules)
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        with locked(history, REPO):
+            response = c.post(RULES + "/approve", json=dict(rules_hash=digest))
+        assert response.status_code == 409 and "busy" in response.json()["detail"]
+        assert c.post(RULES + "/approve", json=dict(rules_hash=digest)).is_success
+
+
 def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
     import sys
     from portal import worker
@@ -287,9 +308,12 @@ def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
     monkeypatch.setattr(sys, "argv", ["portal.worker", "rules_miner", "mine", "--repo", REPO])
     mocker.patch.object(worker.signal, "signal")
     alarm = mocker.patch.object(worker.signal, "alarm")
+    # A real watchdog would end pytest.
+    watchdog = mocker.patch.object(worker.faulthandler, "dump_traceback_later")
     execute = mocker.patch.object(worker.runpy, "run_module")
     worker.main()
-    alarm.assert_called_once_with(3600)
+    alarm.assert_called_once_with(3480)
+    watchdog.assert_called_once_with(3540, exit=True)
     execute.assert_called_once_with("rules_miner", run_name="__main__", alter_sys=True)
     assert sys.argv == ["rules_miner", "mine", "--repo", REPO]
 
