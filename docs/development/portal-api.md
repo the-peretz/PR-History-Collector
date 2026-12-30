@@ -72,6 +72,9 @@ An empty admin list grants no Workspace administrators. Subject allowlists
 are ignored in this mode. Remove both Workspace settings to return to subject
 allowlists. Sessions do not cross between modes.
 
+A sign-in in progress is held in a signed cookie in that browser for five
+minutes. Restarting the portal ends sign-ins in progress, so start again.
+
 Test both roles before setting `PORTAL_AUTH=oidc` or Helm `portal.auth: oidc`.
 Remove admins before reassigning their addresses and restart the portal to
 apply role changes. Existing sessions check the configured role on each
