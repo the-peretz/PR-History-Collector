@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,36 @@ def test_compose_service_boundaries():
         ("POSTGRES_PASSWORD", "postgres"),
     ]:
         assert [name for name, spec in services.items() if credential in spec["environment"]] == [owner]
+
+
+def test_compose_portal_offers_documented_settings():
+    documented = set(re.findall(r"^(?:# )?([A-Z][A-Z0-9_]*)=", (ROOT / ".env.example").read_text(), re.M))
+    not_for_portal = {
+        "POSTGRES_PASSWORD",  # database service
+        "REPOS",  # the portal keeps its own repository list
+        "FULL_BACKFILL",  # chosen per job
+        "INGESTION_PROVIDER",  # Compose uses filesystem storage, without managed ingestion
+        "S3_BUCKET",
+        "AWS_REGION",  # AWS credentials come from a private override
+        "S3_ENDPOINT_URL",
+        "KB_ID",
+        "KB_DATA_SOURCE_ID",
+        "SPEND_LIMIT_USD",
+        "MCP_BEARER_TOKEN",  # MCP server and review advisor
+        "MCP_HOST",
+        "MCP_PORT",
+        "MCP_URL",
+        "ENABLE_AI_REVIEW",
+    }
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    assert documented - not_for_portal - set(services["portal"]["environment"]) == set()
+
+
+def test_documented_search_override_covers_embedding_providers():
+    guide = (ROOT / "deploy/docker/README.md").read_text()
+    override = yaml.safe_load(guide.split("### Opt into semantic search")[1].split("```yaml")[1].split("```")[0])
+    environment = set(override["services"]["mcp"]["environment"])
+    assert {"OPENAI_API_KEY", "OLLAMA_BASE_URL", "GATEWAY_BASE_URL", "GATEWAY_API_KEY"} <= environment
 
 
 def test_image_build_inputs():

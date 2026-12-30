@@ -473,6 +473,8 @@ def test_gateway_settings_and_worker_secret(state, monkeypatch):
         monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
         monkeypatch.setenv("OPENAI_API_KEY", "unused")
         monkeypatch.setenv("AI_TIMEOUT_SECONDS", "900")
+        monkeypatch.setenv("MINER_BATCH_SIZE", "5")
+        monkeypatch.setenv("MIN_SUPPORT", "")  # Compose forwards a blank .env line as an empty string
         for key in ("GATEWAY_API_KEY", "GATEWAY_BASE_URL"):
             assert client.put("/api/settings", json={key: "changed"}).status_code == 422
         response = client.get("/api/settings")
@@ -481,6 +483,7 @@ def test_gateway_settings_and_worker_secret(state, monkeypatch):
         assert client.post("/api/runs", json=dict(repo=REPO, action="mine", confirm_repo=REPO)).status_code == 202
         assert calls[0]["GATEWAY_API_KEY"] == "gateway-test" and "OPENAI_API_KEY" not in calls[0]
         assert calls[0]["AI_TIMEOUT_SECONDS"] == "900"
+        assert calls[0]["MINER_BATCH_SIZE"] == "5" and "MIN_SUPPORT" not in calls[0]
 
 
 def test_registry_lifecycle(state, monkeypatch):

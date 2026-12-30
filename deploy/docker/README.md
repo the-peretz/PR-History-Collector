@@ -74,8 +74,9 @@ settings under `services` in `docker-compose.override.yml`. Use a separate
 `MCP_PGVECTOR_DSN` for a database role with SELECT access to `pr_embedding`
 and `pr_chunks`. Set the embedding fields in `.env` to match the indexed
 provider, model, endpoint and dimensions. The reader cannot access portal
-settings. For OpenAI, set `MCP_OPENAI_API_KEY` for the reader. Omit that
-line for Ollama. Search queries go to the configured embedding provider.
+settings. For OpenAI, set `MCP_OPENAI_API_KEY` for the reader. For a gateway,
+set `MCP_GATEWAY_API_KEY`. Omit the key lines for providers you do not use,
+including both for Ollama. Search queries go to the configured embedding provider.
 
 ```yaml
 services:
@@ -90,6 +91,8 @@ services:
       EMBEDDING_INPUT_USD_PER_MILLION:
       OPENAI_BASE_URL:
       OPENAI_API_KEY: ${MCP_OPENAI_API_KEY}
+      GATEWAY_BASE_URL:
+      GATEWAY_API_KEY: ${MCP_GATEWAY_API_KEY}
       OLLAMA_BASE_URL:
 ```
 
