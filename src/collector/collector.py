@@ -88,8 +88,27 @@ def _collect_repo(
 ) -> bool:
     """Save a retry checkpoint and return False if any PR was skipped."""
     ckpt = storage.read_checkpoint(org, repo)
-    resume_cursor = ckpt["resume_cursor"]
+    # Older injected adapters hold only one cursor and a watermark, and keep that behaviour.
+    extended = "backfill_cursor" in ckpt
+    if not extended:
+        resume_cursor = ckpt["resume_cursor"]
+    elif cfg.full_backfill:
+        resume_cursor = ckpt["backfill_cursor"]
+    else:
+        # A cursor saved without its window has no known mode, so it may belong to a backfill.
+        resume_cursor = ckpt["resume_cursor"] if ckpt["resume_since"] else None
     watermark = ckpt["watermark"]
+
+    def save(cursor: str | None, mark: str | None) -> None:
+        extra = {}
+        if extended and cfg.full_backfill:
+            # Leave the collection cursor as it was.
+            extra = {"resume_since": ckpt["resume_since"], "backfill_cursor": cursor}
+            cursor = ckpt["resume_cursor"]
+        elif extended:
+            extra = {"resume_since": since_iso if cursor else None, "backfill_cursor": ckpt["backfill_cursor"]}
+        storage.write_checkpoint(org, repo, cursor, mark, **extra)
+
     log.info("repo_start repo=%s/%s resuming=%s", org, repo, resume_cursor is not None)
     max_updated = watermark
     reached_seen = False
@@ -159,11 +178,11 @@ def _collect_repo(
             break
         # Keep the last complete page as the resume point until all retries are resolved.
         if not skipped:
-            storage.write_checkpoint(org, repo, page["pageInfo"]["endCursor"], watermark)
+            save(page["pageInfo"]["endCursor"], watermark)
 
     if skipped:
         new_watermark = _watermark_after_skips(watermark, skipped_updated)
-        storage.write_checkpoint(org, repo, None, new_watermark)
+        save(None, new_watermark)
         log.info(
             "repo_done repo=%s/%s collected=%d pages=%d watermark=%s",
             org,
@@ -174,7 +193,7 @@ def _collect_repo(
         )
         return False
 
-    storage.write_checkpoint(org, repo, None, max_updated)
+    save(None, max_updated)
     log.info("repo_done repo=%s/%s collected=%d pages=%d watermark=%s", org, repo, repo_collected, pages, max_updated)
     return True
 

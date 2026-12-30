@@ -54,7 +54,10 @@ _runs/<run-id>.json
 
 Collection-only runs process repositories sequentially, print a JSON summary
 to stdout and exit nonzero on failure or a busy repository. Rerun with the
-same store to retry. A checkpoint tracks the page cursor and update watermark.
+same store to retry. A checkpoint tracks the update watermark and a page cursor for each mode, so a
+collection and a full backfill each resume only their own interrupted run. A
+cursor saved by an earlier version is ignored and that walk starts again from the
+first page.
 Repeated PRs replace the same keys. Individual writes can succeed before an
 interruption, so a partial set of objects or a stale running status can remain.
 Local lock files persist after release. S3 locks can remain for 25 hours after

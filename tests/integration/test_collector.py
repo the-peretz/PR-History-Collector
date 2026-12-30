@@ -1,3 +1,4 @@
+import json
 import logging
 from unittest.mock import MagicMock
 
@@ -1198,3 +1199,97 @@ def test_reservation_durable_before_record_and_restart(s3, monkeypatch):
     guard = SpendGuard(0.000002, initial_tokens=restarted.read_pending_tokens())
     assert run(cfg, gh, storage, guard, FakeCW(), agent, redact, now, spend_state=restarted)["halted"]
     assert not agent.calls
+
+
+class InterruptedGH(PagedGH):
+    """Fails when asked for the page after `pages` complete ones, like a job that runs out of time."""
+
+    def __init__(self, nodes, pages, page_size=2):
+        super().__init__(nodes, page_size)
+        self.pages = pages
+
+    def _pages(self, rest):
+        for index, page in enumerate(super()._pages(rest)):
+            if index == self.pages:
+                raise GitHubGraphQLError("GraphQL errors: timeout")
+            yield page
+
+
+def _merged(number, at):
+    return _node(number, updated=at) | {"mergedAt": at, "createdAt": at}
+
+
+# Newest first: two PRs inside a one-month window of _NOW, then four only a 36-month window reaches.
+_NOW = "2026-06-20T00:00:00Z"
+_HISTORY = [
+    _merged(6, _ts(10)),
+    _merged(5, _ts(5)),
+    _merged(4, "2026-01-10T00:00:00Z"),
+    _merged(3, "2025-06-10T00:00:00Z"),
+    _merged(2, "2025-03-10T00:00:00Z"),
+    _merged(1, "2022-01-10T00:00:00Z"),
+]
+
+
+def _collect(gh, s3, months=36, full_backfill=False, now=_NOW):
+    from collector.storage import Storage
+
+    return run(
+        _cfg(["example/widgets"], full_backfill=full_backfill, since_months=months),
+        gh,
+        Storage("lake", s3),
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso=now,
+        spend_state=FakeSpendState(),
+    )
+
+
+def _saved(s3):
+    return {int(k.rsplit("/", 1)[1][:-5]) for k in s3.objects if k.startswith("prs/")}
+
+
+def _checkpoint(s3):
+    return json.loads(s3.objects["_checkpoints/example/widgets.json"])
+
+
+# An old merge with a recent comment sits on the first page, where only the window filter drops it.
+_BUMPED = [
+    _merged(6, _ts(10)),
+    _merged(4, _ts(8)) | {"mergedAt": "2025-01-10T00:00:00Z"},
+    _merged(5, _ts(5)),
+]
+
+
+def test_backfill_after_interrupted_collection_starts_from_the_first_page(s3):
+    _collect(InterruptedGH(_BUMPED, pages=1), s3, months=1)
+
+    _collect(PagedGH(_BUMPED), s3, full_backfill=True)
+
+    assert _saved(s3) == {4, 5, 6}
+
+
+def test_collection_leaves_an_interrupted_backfill_where_it_was(s3):
+    _collect(InterruptedGH(_HISTORY, pages=2), s3, full_backfill=True)
+    assert _saved(s3) == {6, 5, 4, 3}
+    newer = [_merged(8, _ts(19)), _merged(7, _ts(18)), *_HISTORY]
+
+    summary = _collect(PagedGH(newer), s3)
+
+    assert summary["collected"] >= 2
+    assert {7, 8} <= _saved(s3)
+    gh = PagedGH(newer)
+    _collect(gh, s3, full_backfill=True)
+    assert sorted(gh.requested) == [1, 2]
+
+
+def test_cursor_saved_without_a_mode_is_ignored(s3):
+    s3.objects["_checkpoints/example/widgets.json"] = json.dumps(
+        {"resume_cursor": "2025-01-01T00:00:00Z", "watermark": None}
+    ).encode()
+
+    _collect(PagedGH(_HISTORY), s3, full_backfill=True)
+
+    assert _saved(s3) == {1, 2, 3, 4, 5, 6}

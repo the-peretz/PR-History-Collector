@@ -25,9 +25,10 @@ def test_replacement_and_missing(store):
 def test_checkpoint_and_records(store):
     storage = Storage.from_store(store)
     assert storage.store is store
-    assert storage.read_checkpoint("Org", "Repo") == {"resume_cursor": None, "watermark": None}
+    empty = dict.fromkeys(("resume_cursor", "watermark", "resume_since", "backfill_cursor"))
+    assert storage.read_checkpoint("Org", "Repo") == empty
     storage.write_checkpoint("Org", "Repo", "next", "then")
-    assert storage.read_checkpoint("org", "repo") == {"resume_cursor": "next", "watermark": "then"}
+    assert storage.read_checkpoint("org", "repo") == empty | {"resume_cursor": "next", "watermark": "then"}
     record = {"number": 9, "title": "Example"}
     storage.write_record("Org", "Repo", 2025, 9, record)
     assert json.loads(store.read("prs/org=org/repo=repo/year=2025/9.json")) == record
