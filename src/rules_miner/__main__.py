@@ -44,7 +44,8 @@ def mine(history, repo, model):
                 digest = write_candidate(history, repo, rules)
                 run.counts.written = True
             state(history, repo, "completed")
-        except Exception as exc:
+        except BaseException as exc:
+            # A deadline or interrupt must not leave the run open.
             halted = isinstance(exc, BudgetUnavailable)
             run.record("spend_halted" if halted else "failed")
             state(history, repo, "failed")

@@ -101,7 +101,7 @@ def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse)
     assert approved_rules(h, REPO)["rules_hash"] == digest
     assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     state = PREFIX + "state.json"
-    assert json.loads(h.store.read(state))["status"] == ("running" if interrupted else "failed")
+    assert json.loads(h.store.read(state))["status"] == "failed"
     assert model.generate.call_count == 3
     model.generate.side_effect = batch_reply
     __main__.main(["retry"])
@@ -502,3 +502,18 @@ def test_busy_repository_does_not_block_later_ones(setup):
         __main__.main(["mine"])
     assert status(h, "tools") == "completed"
     assert not h.store.read(PREFIX + "state.json")
+
+
+@pytest.mark.parametrize("stop", [SystemExit(1), KeyboardInterrupt()])
+def test_stopped_run_is_recorded_as_failed(setup, monkeypatch, stop):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = stop
+    with pytest.raises(type(stop)):
+        __main__.main(MINE)
+    assert status(h, "widgets") == "failed"
+    (run,) = runs(h)
+    assert run["status"] == "failed" and run["ended_at"]
+    # The interrupted request may have been billed.
+    assert run["est_cost_usd"] is None

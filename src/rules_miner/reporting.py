@@ -40,7 +40,7 @@ class MeteredModel:
         except BudgetUnavailable:
             # A rejected reservation sent no request.
             raise
-        except Exception:
+        except BaseException:
             self.incomplete = True
             raise
         self.inputs += result.input_tokens
