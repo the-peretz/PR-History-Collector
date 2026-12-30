@@ -164,7 +164,7 @@ def environment(action, repo, config):
         names.update({"MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
         prefix = "AI" if action.endswith("mine") else "EMBEDDING"
         if prefix == "AI":
-            names.add("MINER_METRICS")
+            names.update({"MINER_METRICS", "AI_TIMEOUT_SECONDS"})
         if prefix == "EMBEDDING":
             credentials.append("PGVECTOR_DSN")
         provider = config["values"][prefix + "_PROVIDER"]

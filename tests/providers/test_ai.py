@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 
 import boto3
 import httpx
@@ -266,3 +267,102 @@ def test_mining_and_indexing_mixed_providers(monkeypatch, respx_mock, mocker, ch
     else:
         assert runtime.converse.call_args.kwargs["modelId"] == "chat-model"
         runtime.invoke_model.assert_not_called()
+
+
+def test_bedrock_reads_only_text_blocks(monkeypatch, mocker):
+    configure(monkeypatch, "bedrock")
+    runtime = mocker.patch.object(boto3, "client").return_value
+    reasoning = {"reasoningContent": {"reasoningText": {"text": "thinking", "signature": "synthetic"}}}
+    response = {"usage": {"inputTokens": 3, "outputTokens": 1}, "stopReason": "end_turn"}
+    runtime.converse.return_value = {**response, "output": {"message": {"content": [reasoning, {"text": "ok"}]}}}
+    model = generator_from_env()
+    assert model.generate("hi", 2) == Generation("ok", 3, 1)
+    runtime.converse.return_value = {**response, "output": {"message": {"content": [reasoning]}}}
+    with pytest.raises(RuntimeError):
+        model.generate("hi", 2)
+
+
+@pytest.mark.parametrize(
+    "provider,field", [("openai", "max_completion_tokens"), ("gateway", "max_tokens"), ("ollama", "max_tokens")]
+)
+def test_output_limit_field(monkeypatch, respx_mock, provider, field):
+    configure(monkeypatch, provider)
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+    monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
+    route = respx_mock.post().respond(json=reply())
+    generator_from_env().generate("input", 5)
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"model": "demo", "messages": [{"role": "user", "content": "input"}], field: 5}
+
+
+def test_request_timeout_reaches_clients(monkeypatch, respx_mock, mocker):
+    configure(monkeypatch)
+    route = respx_mock.post().respond(json=reply())
+    for kwargs, expected in [({}, 60), ({"timeout": 900}, 900)]:
+        generator_from_env(**kwargs).generate("input", 5)
+        limits = dict(connect=5, read=expected, write=expected, pool=expected)
+        assert route.calls.last.request.extensions["timeout"] == limits
+    configure(monkeypatch, "bedrock")
+    client = mocker.patch.object(boto3, "client")
+    for kwargs, expected in [({}, 60), ({"timeout": 900}, 900)]:
+        generator_from_env(**kwargs)
+        config = client.call_args.kwargs["config"]
+        assert (config.connect_timeout, config.read_timeout) == (5, expected)
+
+
+@pytest.mark.parametrize("raw,expected", [(None, 600), ("", 600), ("1", 1), ("3600", 3600)])
+def test_mining_timeout(monkeypatch, mocker, raw, expected):
+    from rules_miner.mining import require_model
+
+    configure(monkeypatch, "bedrock")
+    if raw is not None:
+        monkeypatch.setenv("AI_TIMEOUT_SECONDS", raw)
+    client = mocker.patch.object(boto3, "client")
+    require_model()
+    assert client.call_args.kwargs["config"].read_timeout == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "3601", "-1", "1.5", "1_0", "ten"])
+def test_invalid_mining_timeout(monkeypatch, raw):
+    from rules_miner.mining import require_model
+
+    configure(monkeypatch)
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", raw)
+    with pytest.raises(ValueError, match="AI_TIMEOUT_SECONDS must be a whole number from 1 to 3600"):
+        require_model()
+
+
+def test_review_and_embeddings_ignore_timeout_setting(monkeypatch, mocker):
+    from mcp_server.server import make_tool_impls
+
+    configure(monkeypatch, "bedrock")
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "900")
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    client = mocker.patch.object(boto3, "client")
+    make_tool_impls(mocker.Mock(), mocker.Mock())
+    assert client.call_args.kwargs["config"].read_timeout == 60
+    embedder_from_env()
+    assert client.call_args.kwargs["config"].read_timeout == 60
+
+
+def test_keepalive_reaches_clients(monkeypatch, respx_mock, mocker):
+    # NAT gateways and load balancers drop a connection that stays silent for 350 seconds.
+    configure(monkeypatch)
+    respx_mock.post().respond(json=reply())
+    transport = mocker.spy(httpx.HTTPTransport, "__init__")
+    generator_from_env().generate("input", 5)
+    options = transport.call_args.kwargs["socket_options"]
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in options
+    idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    for name in (idle, getattr(socket, "TCP_KEEPINTVL", None)):
+        if name is not None:
+            assert (socket.IPPROTO_TCP, name, 45) in options
+
+    # A real client, so the assertion covers what botocore makes of the settings.
+    configure(monkeypatch, "bedrock")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic")
+    session = generator_from_env().runtime._endpoint.http_session
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in session._socket_options
+    if idle is not None:
+        assert (socket.IPPROTO_TCP, idle, 45) in session._socket_options

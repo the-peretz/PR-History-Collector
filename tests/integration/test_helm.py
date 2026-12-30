@@ -162,13 +162,14 @@ def test_gateway_credentials():
     assert env["GATEWAY_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="reader", key="GATEWAY_API_KEY")
     assert env["GATEWAY_BASE_URL"]["value"] == settings["GATEWAY_BASE_URL"]
     docs = render(
-        env=settings,
+        env=dict(settings, AI_TIMEOUT_SECONDS="900"),
         existingSecret="worker",
         secretKeys=["GATEWAY_API_KEY"],
         cronJobs=dict(mine=dict(schedule="0 1 * * *", action="mine", repo="org/name")),
     )
     cron = str(docs["demo-mineCronJob"])
     assert "GATEWAY_API_KEY" in cron and settings["GATEWAY_BASE_URL"] in cron and "OPENAI_API_KEY" not in cron
+    assert "AI_TIMEOUT_SECONDS" in cron
 
 
 def test_registry():

@@ -122,6 +122,8 @@ Choose a provider authorized to receive the repository content.
   with a dedicated URL and credential. There is no fallback endpoint.
 - `openai` uses `OPENAI_API_KEY` and `OPENAI_BASE_URL` (default
   `https://api.openai.com/v1`). A custom endpoint receives the key.
+  Generation limits output with `max_completion_tokens`. If your
+  OpenAI-compatible server only knows `max_tokens`, use `gateway` instead.
 - `ollama` uses its OpenAI-compatible API at `OLLAMA_BASE_URL` (default
   `http://127.0.0.1:11434/v1`). HTTP is allowed only on loopback for either API.
 - `bedrock` uses AWS credentials and `AWS_REGION` for Converse or Titan text
@@ -141,6 +143,19 @@ Reported usage settles the charge. An uncertain response or overrun stops
 further paid calls on that adapter. Model requests have no automatic retries.
 Prices and framing estimates can differ from actual charges. Use provider
 controls for account-wide limits.
+
+Mining and evaluation wait up to `AI_TIMEOUT_SECONDS` for each model reply,
+a whole number from 1 to 3600 with a default of 600. AI review and embedding
+requests always use 60 seconds. A request that times out may still be billed.
+Portal and scheduled cluster jobs stop within one hour in total, whatever this
+setting says.
+
+Replies are not streamed, so model connections send TCP keepalive probes after
+45 idle seconds; AWS NAT gateways, interface endpoints and load balancers drop
+connections idle for 350. For Bedrock this needs a botocore release with
+`tcp_keepalive_idle`. With an older one the operating system sets the idle
+time, and waits over 350 seconds on AWS networks need
+`net.ipv4.tcp_keepalive_time` below 350, for example 45.
 
 ### LLM gateway and Bedrock
 
@@ -166,6 +181,8 @@ EMBEDDING_DIMENSIONS=1024
 
 The base URL must include the gateway's API prefix. The client appends
 `/chat/completions` or `/embeddings` and uses bearer authentication.
+Chat requests limit output with `max_tokens`, so a gateway that forwards to
+an OpenAI reasoning model must translate it to `max_completion_tokens`.
 Use HTTPS outside loopback. The gateway must return OpenAI-compatible
 responses with token usage and a completed chat response. Use a stable
 embedding model alias and its actual dimensions. Configure [PostgreSQL](#postgresql)

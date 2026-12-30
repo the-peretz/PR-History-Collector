@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import socket
 from urllib.parse import urlsplit
 
 import httpx
@@ -9,12 +10,35 @@ import httpx
 from core.ai import Embedder, Generation, Generator
 from .budget import Budget
 
+# Interactive review and embeddings keep this limit: the review advisor itself gives up after 80 seconds.
+REQUEST_TIMEOUT = 60
+# Replies are not streamed, and AWS NAT gateways and load balancers drop connections idle for 350 seconds.
+KEEPALIVE_SECONDS = 45
+
+
+def _socket_options() -> list[tuple[int, int, int]]:
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    # macOS names the idle time TCP_KEEPALIVE.
+    idle = "TCP_KEEPIDLE" if hasattr(socket, "TCP_KEEPIDLE") else "TCP_KEEPALIVE"
+    for name in (idle, "TCP_KEEPINTVL"):
+        if hasattr(socket, name):
+            options.append((socket.IPPROTO_TCP, getattr(socket, name), KEEPALIVE_SECONDS))
+    return options
+
 
 def _required(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         raise ValueError(f"{name} is required")
     return value
+
+
+def batch_timeout() -> int:
+    """Seconds mining and evaluation wait for one reply, which can run to thousands of tokens."""
+    raw = os.getenv("AI_TIMEOUT_SECONDS", "").strip() or "600"
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 3600:
+        raise ValueError("AI_TIMEOUT_SECONDS must be a whole number from 1 to 3600")
+    return int(raw)
 
 
 def _endpoint(provider: str) -> tuple[str, bool]:
@@ -61,14 +85,22 @@ def _vector(values: list) -> list[float]:
 
 
 class _Model:
-    def __init__(self, provider: str, prefix: str):
+    def __init__(self, provider: str, prefix: str, timeout: int = REQUEST_TIMEOUT):
+        self.timeout = timeout
         self.model = _required(prefix + "_MODEL")
         self.headers = {}
         self.runtime = None
+        # OpenAI's reasoning models reject max_tokens. Gateways and Ollama commonly know only that name.
+        self.limit_field = "max_completion_tokens" if provider == "openai" else "max_tokens"
         if provider == "bedrock":
             self.budget = Budget(prefix)
             import boto3
             from botocore.config import Config
+
+            # Older botocore has no idle setting and leaves it to the operating system.
+            keepalive = {"tcp_keepalive": True}
+            if "tcp_keepalive_idle" in Config.OPTION_DEFAULTS:
+                keepalive.update(tcp_keepalive_idle=KEEPALIVE_SECONDS, tcp_keepalive_interval=KEEPALIVE_SECONDS)
 
             try:
                 self.runtime = boto3.client(
@@ -76,9 +108,10 @@ class _Model:
                     region_name=os.getenv("AWS_REGION", "us-east-1"),
                     config=Config(
                         connect_timeout=5,
-                        read_timeout=60,
+                        read_timeout=timeout,
                         retries={"total_max_attempts": 1},
                         ignore_configured_endpoint_urls=True,
+                        **keepalive,
                     ),
                 )
             except Exception:
@@ -99,9 +132,9 @@ class _Model:
             self.base + path,
             headers=self.headers,
             json={"model": self.model, **body},
-            extensions={"timeout": httpx.Timeout(60, connect=5).as_dict()},
+            extensions={"timeout": httpx.Timeout(self.timeout, connect=5).as_dict()},
         )
-        with httpx.HTTPTransport(trust_env=False, retries=0) as transport:
+        with httpx.HTTPTransport(trust_env=False, retries=0, socket_options=_socket_options()) as transport:
             response = transport.handle_request(request)
             try:
                 if not response.is_success:
@@ -120,10 +153,12 @@ class _Model:
             )
             if result["stopReason"] != "end_turn":
                 raise ValueError
-            text = "".join(block["text"] for block in result["output"]["message"]["content"])
+            # Reasoning models put blocks without text ahead of the answer.
+            text = "".join(block["text"] for block in result["output"]["message"]["content"] if "text" in block)
             inputs, outputs = _usage(result["usage"], bedrock=True)
         else:
-            result = self._post("/chat/completions", messages=[{"role": "user", "content": prompt}], max_tokens=maximum)
+            messages = [{"role": "user", "content": prompt}]
+            result = self._post("/chat/completions", messages=messages, **{self.limit_field: maximum})
             (choice,) = result["choices"]
             if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
                 raise ValueError
@@ -180,9 +215,9 @@ class _Embedder(_Model):
         return self._call(text)
 
 
-def generator_from_env() -> Generator | None:
+def generator_from_env(*, timeout: int = REQUEST_TIMEOUT) -> Generator | None:
     provider = os.getenv("AI_PROVIDER", "none")
-    return None if provider == "none" else _Generator(provider, "AI")
+    return None if provider == "none" else _Generator(provider, "AI", timeout)
 
 
 def embedder_from_env() -> Embedder | None:
