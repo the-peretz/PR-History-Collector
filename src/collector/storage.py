@@ -81,14 +81,31 @@ class Storage:
         self._active_prefix = None
         body = self.store.read(self._ckpt_key(org, repo))
         data = {} if body is None else json.loads(body)
-        return {
-            "resume_cursor": data.get("resume_cursor"),
-            "watermark": data.get("watermark"),
-        }
+        # A backfill and a windowed collection page through the same list, so each has its own cursor.
+        keys = ("resume_cursor", "watermark", "resume_since", "backfill_cursor", "covered_since")
+        keys += ("backfill_head", "backfill_floor")
+        return {key: data.get(key) for key in keys}
 
-    def write_checkpoint(self, org, repo, resume_cursor, watermark) -> None:
-        self.store.write(
-            self._ckpt_key(org, repo),
-            json.dumps({"resume_cursor": resume_cursor, "watermark": watermark}).encode("utf-8"),
-            "application/json",
-        )
+    def write_checkpoint(
+        self,
+        org,
+        repo,
+        resume_cursor,
+        watermark,
+        *,
+        resume_since=None,
+        backfill_cursor=None,
+        covered_since=None,
+        backfill_head=None,
+        backfill_floor=None,
+    ) -> None:
+        data = {
+            "resume_cursor": resume_cursor,
+            "watermark": watermark,
+            "resume_since": resume_since,
+            "backfill_cursor": backfill_cursor,
+            "covered_since": covered_since,
+            "backfill_head": backfill_head,
+            "backfill_floor": backfill_floor,
+        }
+        self.store.write(self._ckpt_key(org, repo), json.dumps(data).encode("utf-8"), "application/json")

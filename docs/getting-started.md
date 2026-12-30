@@ -46,8 +46,9 @@ uv run --offline --frozen pr-collector
 
 `uv run --offline --frozen python -m collector` is equivalent. The offline flag
 applies to uv. The collector still contacts GitHub. Use `SINCE_MONTHS` to change
-the default 36-month window (30 days per month). Set `FULL_BACKFILL=true` to
-include older merged PRs.
+the default 36-month window (30 days per month). Raising it later makes the next
+run collect the older PRs too. Set `FULL_BACKFILL=true` to include every merged
+PR.
 
 
 Look for records under `./data/prs` and Markdown under `./data/kb`. See [output and recovery](providers.md#output-and-recovery) for file names and retry behavior.

@@ -8,6 +8,15 @@
 
 If checks fail, stop the new writers, reconcile any dispatched remote jobs and restore the matching old version, configuration and snapshots together. Restoring local files cannot cancel external work or reverse charges.
 
+## Checkpoints from earlier versions
+
+Existing checkpoints keep their watermark, so upgrading does not trigger a
+rescan. A saved page cursor is ignored once, and that run starts from the first
+page. Raising `SINCE_MONTHS` now collects the older PRs, but a checkpoint from an
+earlier version does not record its window. If you raised it before upgrading,
+run one full backfill (`FULL_BACKFILL=true`, or **Backfill** in the portal).
+Because a backfill includes every merged PR, review its cost first.
+
 ## Upgrading an indexed archive
 
 Apply the [S3 permissions and index recovery instructions](performance.md)

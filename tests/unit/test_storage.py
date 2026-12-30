@@ -44,7 +44,9 @@ def test_write_record_lowercases_org_and_repo():
 
 def test_checkpoint_roundtrip(s3):
     st = Storage("pr-lake", s3)
-    assert st.read_checkpoint("acme", "web") == {"resume_cursor": None, "watermark": None}
+    keys = ("resume_cursor", "watermark", "resume_since", "backfill_cursor", "covered_since")
+    keys += ("backfill_head", "backfill_floor")
+    assert st.read_checkpoint("acme", "web") == dict.fromkeys(keys)
     st.write_checkpoint("acme", "web", "CURSOR1", "2026-01-01T00:00:00Z")
     ckpt = st.read_checkpoint("acme", "web")
     assert ckpt["resume_cursor"] == "CURSOR1"
