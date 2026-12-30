@@ -95,9 +95,11 @@ class Index:
     def lookup(self, repo, query, limit):
         with connect() as db:
             self.check(db)
+            # Keep each PR's best chunk before the limit so one long PR cannot fill the result.
             return db.execute(
-                """SELECT repo,pr_number,body,1-(embedding <=> %s::vector) AS score
-                                 FROM pr_chunks WHERE repo=%s
-                                 ORDER BY score DESC,pr_number,part LIMIT %s""",
+                """SELECT repo,pr_number,body,score FROM (
+                    SELECT DISTINCT ON (pr_number) repo,pr_number,body,1-(embedding <=> %s::vector) AS score
+                    FROM pr_chunks WHERE repo=%s ORDER BY pr_number,score DESC,part
+                ) AS best ORDER BY score DESC,pr_number LIMIT %s""",
                 (self.vector(query), repo, limit),
             ).fetchall()

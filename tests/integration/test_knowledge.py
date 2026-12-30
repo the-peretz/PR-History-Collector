@@ -69,7 +69,7 @@ def test_bedrock(history, monkeypatch, mocker):
     request = client.retrieve.call_args.kwargs
     assert "hidden" not in str(request)
     assert request["retrievalConfiguration"]["vectorSearchConfiguration"] == {
-        "numberOfResults": 1,
+        "numberOfResults": 100,
         "filter": {
             "andAll": [{"equals": {"key": "org", "value": "org"}}, {"equals": {"key": "repo", "value": "widgets"}}]
         },
@@ -91,6 +91,24 @@ def test_bedrock(history, monkeypatch, mocker):
         client.retrieve.return_value = {"retrievalResults": [dict(hit, metadata=hit["metadata"] | change)]}
         with pytest.raises(RuntimeError):
             search("org/widgets", "query")
+
+    def chunk(number, score, text="text"):
+        location = {"type": "S3", "s3Location": {"uri": uri.replace("1.md", f"{number}.md")}}
+        meta = hit["metadata"] | {"pr_number": number}
+        return dict(hit, metadata=meta, location=location, score=score, content={"text": text})
+
+    # One PR with many strong chunks must not crowd out PRs with one chunk each.
+    crowd = [chunk(1, 0.9, "weaker")] + [chunk(1, 0.95, "best")] + [chunk(1, 0.9)] * 30
+    client.retrieve.return_value = {"retrievalResults": crowd + [chunk(2, 0.5), chunk(3, 0.7), chunk(4, 0.6)]}
+    found = search("org/widgets", "query", 3)
+    assert [(h["pr_number"], h["score"]) for h in found] == [(1, 0.95), (3, 0.7), (4, 0.6)]
+    assert found[0]["text"] == "best"
+    # A repeated or cut hit still needs valid provenance.
+    for extra in (chunk(1, 0.1), chunk(9, 0.1)):
+        extra["metadata"]["org"] = "other"
+        client.retrieve.return_value = {"retrievalResults": crowd + [chunk(2, 0.5), extra]}
+        with pytest.raises(RuntimeError):
+            search("org/widgets", "query", 1)
 
 
 @pytest.fixture

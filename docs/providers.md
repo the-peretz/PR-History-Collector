@@ -255,7 +255,9 @@ Set `VECTOR_PROVIDER=bedrock`, `STORAGE_PROVIDER=s3` and
 `KB_DATA_SOURCE_ID` and use the collector's managed ingestion path.
 Scope the data source to `kb/`. Bedrock manages embeddings and may charge
 for retrieval. Queries filter on both organization and repository. Each
-hit must match the collector's S3 document location and metadata.
+query makes one Retrieve call for up to 100 chunks, whatever the hit limit,
+so responses are larger than the hits returned. Each chunk received must
+match the collector's S3 document location and metadata.
 
 Managed ingestion synchronizes the **entire data source**. Dedicate one
 bucket and data source to the same set of repositories. Set `REPOS` to
@@ -295,8 +297,10 @@ hits = lookup("example/widgets", "retry handling", top_k=5)
 Reuse the callable for the lifetime of a server to share one embedding
 budget. For a single call use `knowledge_base.search(history, repo, query,
 top_k)`. Queries accept up to 4,096 characters and 1–20 hits. Each hit
-contains `repo`, `pr_number`, `text` and `score`. Multiple chunks can
-come from one PR.
+contains `repo`, `pr_number`, `text` and `score`. Each PR appears once,
+with the text and score of its best-matching chunk. pgvector applies the hit
+limit to PRs. Bedrock returns the distinct PRs among its top 100 chunks, so
+it can return fewer hits than requested even when more PRs match.
 
 ## Read-only MCP server
 
@@ -324,7 +328,7 @@ not access history or call a provider.
   and pass each `next_diff_offset` as `diff_offset` until null. Pages contain
   at most 30,000 diff characters. Text bodies are shortened after 2,000 characters.
 - `get_repo_rules(repo)` returns verified approved rules or `status=not_approved`.
-- `search_pr_history(query, repo, top_k=5)` returns up to ten excerpts.
+- `search_pr_history(query, repo, top_k=5)` returns up to ten excerpts, one per PR.
   Omit `repo` to search all currently authorized repositories, with one
   vector query per repository. Above 20 repositories, specify one explicitly.
   Global search ranks by descending score, then repository and PR number,
