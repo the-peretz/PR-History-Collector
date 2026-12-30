@@ -132,7 +132,17 @@ class GitHubClient:
             self._exhausted_reset = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                resp = self.http.request(method, url, headers=self._auth_headers(accept), json=json)
+                # Only GETs follow redirects (a renamed repository answers 301); httpx drops Authorization when
+                # the target is another origin. The tag survives a redirect, so callers can tell this request
+                # from the token request made by _auth_headers.
+                resp = self.http.request(
+                    method,
+                    url,
+                    headers=self._auth_headers(accept),
+                    json=json,
+                    follow_redirects=method == "GET",
+                    extensions={"api_url": url},
+                )
             except httpx.TransportError:
                 if attempt == MAX_ATTEMPTS:
                     raise
@@ -224,7 +234,7 @@ class GitHubClient:
         # A remembered exhaustion is refused before any response exists, so the exception is built here.
         if url == GRAPHQL_URL:
             raise GitHubGraphQLError(f"GitHub GraphQL refused a {delay:.1f}s wait over the sleep budget")
-        request = httpx.Request(method, url)
+        request = httpx.Request(method, url, extensions={"api_url": url})
         raise httpx.HTTPStatusError(
             f"{url} refused a {delay:.1f}s wait over the sleep budget",
             request=request,
@@ -261,16 +271,16 @@ class GitHubClient:
         return body["data"]
 
     def get_diff(self, owner: str, repo: str, number: int) -> str:
-        path = f"/repos/{owner}/{repo}/pulls/{number}"
+        url = f"{GITHUB_API}/repos/{owner}/{repo}/pulls/{number}"
         try:
-            resp = self._request("GET", f"{GITHUB_API}{path}", accept=DIFF_ACCEPT)
+            resp = self._request("GET", url, accept=DIFF_ACCEPT)
         except httpx.TransportError as exc:
             # Only the diff request is classified; a failing token fetch on the same client propagates unchanged.
-            if exc.request.url.path != path:
+            if exc.request.extensions.get("api_url") != url:
                 raise
             raise DiffUnavailable(type(exc).__name__) from exc
         except httpx.HTTPStatusError as exc:
-            if exc.request.url.path != path or exc.response.status_code not in RETRYABLE_STATUS:
+            if exc.request.extensions.get("api_url") != url or exc.response.status_code not in RETRYABLE_STATUS:
                 raise
             raise DiffUnavailable(str(exc.response.status_code)) from exc
         if resp.status_code in DIFF_UNAVAILABLE_STATUS:
@@ -285,7 +295,7 @@ class GitHubClient:
         except httpx.HTTPStatusError as exc:
             # Permanent refusals mean this PR has no usable file patches. Rate limits, 5xx and transport
             # errors propagate so the PR is skipped and retried on the next run.
-            if exc.request.url.path == path and self._is_permanent_refusal(url, exc.response):
+            if exc.request.extensions.get("api_url") == url and self._is_permanent_refusal(url, exc.response):
                 raise DiffUnavailable(str(exc.response.status_code)) from exc
             raise
         if resp.status_code in DIFF_UNAVAILABLE_STATUS or self._is_permanent_refusal(url, resp):
@@ -338,8 +348,15 @@ class GitHubClient:
         return "".join(blocks)
 
     def iter_pr_pages(self, owner: str, repo: str, cursor: str | None) -> Iterator[dict]:
+        configured = f"{owner}/{repo}"
+        renamed = False
         while True:
             data = self.graphql(PR_PAGE_QUERY, {"owner": owner, "name": repo, "cursor": cursor})
+            current = data["repository"].get("nameWithOwner")
+            if not renamed and current and current.lower() != configured.lower():
+                renamed = True
+                # Records stay under the configured name, so only the operator can switch it.
+                log.warning("repo_renamed configured=%s current=%s", configured, current)
             prs = data["repository"]["pullRequests"]
             yield prs
             if not prs["pageInfo"]["hasNextPage"]:

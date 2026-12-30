@@ -1,6 +1,7 @@
 PR_PAGE_QUERY = """
 query($owner:String!, $name:String!, $cursor:String) {
   repository(owner:$owner, name:$name) {
+    nameWithOwner
     pullRequests(first:10, after:$cursor, states: MERGED, orderBy:{field:UPDATED_AT, direction:DESC}) {
       totalCount
       pageInfo { hasNextPage endCursor }
