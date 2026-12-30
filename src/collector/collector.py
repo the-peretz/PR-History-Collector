@@ -17,6 +17,8 @@ from . import metrics, progress
 from .ingestion import Ingestion
 
 NAMESPACE = "PRCollector"
+# Window start recorded by a full backfill; sorts before any real one.
+ALL_HISTORY = "0000-01-01T00:00:00Z"
 log = logging.getLogger(__name__)
 
 
@@ -95,11 +97,17 @@ def _collect_repo(
     elif cfg.full_backfill:
         resume_cursor = ckpt["backfill_cursor"]
     else:
-        # A cursor saved without its window has no known mode, so it may belong to a backfill.
-        resume_cursor = ckpt["resume_cursor"] if ckpt["resume_since"] else None
-    watermark = ckpt["watermark"]
+        # A cursor saved without its window has no known mode, so it may belong to a backfill. One saved
+        # for a narrower window has already passed over PRs that are now wanted.
+        scanned_since = ckpt["resume_since"]
+        resume_cursor = ckpt["resume_cursor"] if scanned_since and scanned_since <= since_iso else None
+    stored = ckpt["watermark"]
+    # The watermark says nothing about PRs older than the window it was built with. Checkpoints written
+    # before the window was recorded are trusted, so upgrading does not rescan everything.
+    covered = ckpt.get("covered_since")
+    watermark = None if covered and since_iso < covered else stored
 
-    def save(cursor: str | None, mark: str | None) -> None:
+    def save(cursor: str | None, mark: str | None, mark_since: str | None) -> None:
         extra = {}
         if extended and cfg.full_backfill:
             # Leave the collection cursor as it was.
@@ -107,10 +115,12 @@ def _collect_repo(
             cursor = ckpt["resume_cursor"]
         elif extended:
             extra = {"resume_since": since_iso if cursor else None, "backfill_cursor": ckpt["backfill_cursor"]}
+        if extended:
+            extra["covered_since"] = mark_since
         storage.write_checkpoint(org, repo, cursor, mark, **extra)
 
     log.info("repo_start repo=%s/%s resuming=%s", org, repo, resume_cursor is not None)
-    max_updated = watermark
+    max_updated = stored
     reached_seen = False
     pages = 0
     repo_collected = 0
@@ -178,11 +188,22 @@ def _collect_repo(
             break
         # Keep the last complete page as the resume point until all retries are resolved.
         if not skipped:
-            save(page["pageInfo"]["endCursor"], watermark)
+            save(page["pageInfo"]["endCursor"], stored, covered)
+
+    # Stopping at a watermark inside the window keeps the older coverage; otherwise it starts at this window.
+    if cfg.full_backfill:
+        new_covered = ALL_HISTORY
+    elif watermark and watermark >= since_iso:
+        new_covered = min(covered or since_iso, since_iso)
+    else:
+        new_covered = since_iso
 
     if skipped:
-        new_watermark = _watermark_after_skips(watermark, skipped_updated)
-        save(None, new_watermark)
+        new_watermark = _watermark_after_skips(stored, skipped_updated)
+        # Claim nothing new after a failed backfill, or when there is no timestamp to retry from.
+        if cfg.full_backfill or not all(skipped_updated):
+            new_covered = covered
+        save(None, new_watermark, new_covered)
         log.info(
             "repo_done repo=%s/%s collected=%d pages=%d watermark=%s",
             org,
@@ -193,7 +214,7 @@ def _collect_repo(
         )
         return False
 
-    save(None, max_updated)
+    save(None, max_updated, new_covered)
     log.info("repo_done repo=%s/%s collected=%d pages=%d watermark=%s", org, repo, repo_collected, pages, max_updated)
     return True
 

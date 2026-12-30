@@ -1293,3 +1293,102 @@ def test_cursor_saved_without_a_mode_is_ignored(s3):
     _collect(PagedGH(_HISTORY), s3, full_backfill=True)
 
     assert _saved(s3) == {1, 2, 3, 4, 5, 6}
+
+
+def test_widening_the_window_collects_older_prs(s3):
+    _collect(PagedGH(_HISTORY), s3, months=1)
+    assert _saved(s3) == {6, 5}
+
+    _collect(PagedGH(_HISTORY), s3, months=36)
+
+    assert _saved(s3) == {6, 5, 4, 3, 2}
+
+
+def test_interrupted_widened_run_still_collects_older_prs_on_resume(s3):
+    _collect(PagedGH(_HISTORY), s3, months=1)
+    _collect(InterruptedGH(_HISTORY, pages=2), s3, months=36)
+    gh = PagedGH(_HISTORY)
+
+    _collect(gh, s3, months=36, now="2026-06-21T00:00:00Z")
+
+    assert sorted(gh.requested) == [2]
+    assert _saved(s3) == {6, 5, 4, 3, 2}
+    gh = PagedGH(_HISTORY)
+    _collect(gh, s3, months=36, now="2026-06-22T00:00:00Z")
+    assert gh.requested == [6]
+
+
+def test_widening_after_an_interruption_drops_the_cursor(s3):
+    _collect(InterruptedGH(_BUMPED, pages=1), s3, months=1)
+
+    _collect(PagedGH(_BUMPED), s3, months=36)
+
+    assert _saved(s3) == {4, 5, 6}
+
+
+def test_daily_sliding_window_does_not_rescan(s3):
+    _collect(PagedGH(_HISTORY), s3, months=12)
+
+    for day in (21, 22):
+        gh = PagedGH(_HISTORY)
+        _collect(gh, s3, months=12, now=f"2026-06-{day}T00:00:00Z")
+        # Only the PR at the watermark is read again.
+        assert gh.requested == [6]
+
+
+def test_checkpoint_without_a_window_start_keeps_its_watermark(s3):
+    s3.objects["_checkpoints/example/widgets.json"] = json.dumps(
+        {"resume_cursor": None, "watermark": _ts(10)}
+    ).encode()
+    gh = PagedGH(_HISTORY)
+
+    _collect(gh, s3, months=36)
+
+    assert gh.requested == [6]
+    gh = PagedGH(_HISTORY)
+    _collect(gh, s3, months=60)
+    assert sorted(gh.requested) == [1, 2, 3, 4, 5, 6]
+
+
+def test_window_that_slid_past_the_watermark_moves_the_covered_start(s3):
+    _collect(PagedGH(_HISTORY), s3, months=36)
+    _collect(PagedGH(_HISTORY), s3, months=1, now="2026-09-20T00:00:00Z")
+
+    gh = PagedGH(_HISTORY)
+    _collect(gh, s3, months=36, now="2026-09-21T00:00:00Z")
+
+    assert sorted(gh.requested) == [2, 3, 4, 5, 6]
+
+
+def test_nothing_is_rescanned_after_a_full_backfill(s3):
+    _collect(PagedGH(_HISTORY), s3, full_backfill=True)
+    gh = PagedGH(_HISTORY)
+
+    _collect(gh, s3, months=600)
+
+    assert gh.requested == [6]
+
+
+def test_widened_run_with_a_bad_pr_retries_it(s3):
+    nodes = [_merged(6, _ts(10)), _bad_node(4, "2026-01-10T00:00:00Z"), _merged(3, "2025-06-10T00:00:00Z")]
+    _collect(PagedGH(nodes), s3, months=1)
+    _collect(PagedGH(nodes), s3, months=36)
+    gh = PagedGH(nodes)
+
+    summary = _collect(gh, s3, months=36)
+
+    assert summary["repos_failed"] == 1
+    # Only what the skipped PR's watermark covers is read again, not the whole window.
+    assert sorted(gh.requested) == [4, 6]
+    assert _checkpoint(s3)["watermark"] == "2026-01-10T00:00:00Z"
+
+
+def test_bad_pr_without_updated_at_does_not_record_the_widened_window(s3):
+    no_updated_at = _bad_node(4)
+    del no_updated_at["updatedAt"]
+    _collect(PagedGH(_HISTORY), s3, months=1)
+    before = _checkpoint(s3)
+
+    _collect(FakeGH({"example/widgets": [_page([_merged(6, _ts(10)), no_updated_at])]}), s3, months=36)
+
+    assert _checkpoint(s3) == before

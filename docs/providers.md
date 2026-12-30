@@ -58,6 +58,14 @@ same store to retry. A checkpoint tracks the update watermark and a page cursor 
 collection and a full backfill each resume only their own interrupted run. A
 cursor saved by an earlier version is ignored and that walk starts again from the
 first page.
+
+The checkpoint also records where the history window started. Raising
+`SINCE_MONTHS` makes the next collection ignore the watermark and read the whole
+wider window again, including PRs already saved, which costs GitHub requests and,
+with managed ingestion, counts them toward the embedding spend estimate again. A
+checkpoint from an earlier version has no window start, so its watermark is
+trusted and the current window is recorded on the next successful run. If you
+widened the window before upgrading, run one full backfill to get the older PRs.
 Repeated PRs replace the same keys. Individual writes can succeed before an
 interruption, so a partial set of objects or a stale running status can remain.
 Local lock files persist after release. S3 locks can remain for 25 hours after
