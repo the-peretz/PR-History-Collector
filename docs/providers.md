@@ -116,6 +116,13 @@ requests always use 60 seconds. A request that times out may still be billed.
 Portal and scheduled cluster jobs stop within one hour in total, whatever this
 setting says.
 
+Replies are not streamed, so model connections send TCP keepalive probes after
+45 idle seconds; AWS NAT gateways, interface endpoints and load balancers drop
+connections idle for 350. For Bedrock this needs a botocore release with
+`tcp_keepalive_idle`. With an older one the operating system sets the idle
+time, and waits over 350 seconds on AWS networks need
+`net.ipv4.tcp_keepalive_time` below 350, for example 45.
+
 ### LLM gateway and Bedrock
 
 Choose the two providers independently. `AI_PROVIDER` controls rule extraction,

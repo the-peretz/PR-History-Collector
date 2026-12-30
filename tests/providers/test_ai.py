@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import socket
 
 import boto3
 import httpx
@@ -342,3 +343,26 @@ def test_review_and_embeddings_ignore_timeout_setting(monkeypatch, mocker):
     assert client.call_args.kwargs["config"].read_timeout == 60
     embedder_from_env()
     assert client.call_args.kwargs["config"].read_timeout == 60
+
+
+def test_keepalive_reaches_clients(monkeypatch, respx_mock, mocker):
+    # NAT gateways and load balancers drop a connection that stays silent for 350 seconds.
+    configure(monkeypatch)
+    respx_mock.post().respond(json=reply())
+    transport = mocker.spy(httpx.HTTPTransport, "__init__")
+    generator_from_env().generate("input", 5)
+    options = transport.call_args.kwargs["socket_options"]
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in options
+    idle = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    for name in (idle, getattr(socket, "TCP_KEEPINTVL", None)):
+        if name is not None:
+            assert (socket.IPPROTO_TCP, name, 45) in options
+
+    # A real client, so the assertion covers what botocore makes of the settings.
+    configure(monkeypatch, "bedrock")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic")
+    session = generator_from_env().runtime._endpoint.http_session
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in session._socket_options
+    if idle is not None:
+        assert (socket.IPPROTO_TCP, idle, 45) in session._socket_options

@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import socket
 from urllib.parse import urlsplit
 
 import httpx
@@ -11,6 +12,18 @@ from .budget import Budget
 
 # Interactive review and embeddings keep this limit: the review advisor itself gives up after 80 seconds.
 REQUEST_TIMEOUT = 60
+# Replies are not streamed, and AWS NAT gateways and load balancers drop connections idle for 350 seconds.
+KEEPALIVE_SECONDS = 45
+
+
+def _socket_options() -> list[tuple[int, int, int]]:
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    # macOS names the idle time TCP_KEEPALIVE.
+    idle = "TCP_KEEPIDLE" if hasattr(socket, "TCP_KEEPIDLE") else "TCP_KEEPALIVE"
+    for name in (idle, "TCP_KEEPINTVL"):
+        if hasattr(socket, name):
+            options.append((socket.IPPROTO_TCP, getattr(socket, name), KEEPALIVE_SECONDS))
+    return options
 
 
 def _required(name: str) -> str:
@@ -84,6 +97,11 @@ class _Model:
             import boto3
             from botocore.config import Config
 
+            # Older botocore has no idle setting and leaves it to the operating system.
+            keepalive = {"tcp_keepalive": True}
+            if "tcp_keepalive_idle" in Config.OPTION_DEFAULTS:
+                keepalive.update(tcp_keepalive_idle=KEEPALIVE_SECONDS, tcp_keepalive_interval=KEEPALIVE_SECONDS)
+
             try:
                 self.runtime = boto3.client(
                     "bedrock-runtime",
@@ -93,6 +111,7 @@ class _Model:
                         read_timeout=timeout,
                         retries={"total_max_attempts": 1},
                         ignore_configured_endpoint_urls=True,
+                        **keepalive,
                     ),
                 )
             except Exception:
@@ -115,7 +134,7 @@ class _Model:
             json={"model": self.model, **body},
             extensions={"timeout": httpx.Timeout(self.timeout, connect=5).as_dict()},
         )
-        with httpx.HTTPTransport(trust_env=False, retries=0) as transport:
+        with httpx.HTTPTransport(trust_env=False, retries=0, socket_options=_socket_options()) as transport:
             response = transport.handle_request(request)
             try:
                 if not response.is_success:
