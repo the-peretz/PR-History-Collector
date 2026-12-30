@@ -637,3 +637,84 @@ def test_unterminated_value_redacts_to_end_of_line(text, expected):
 )
 def test_redact_timing_on_closer_scan_shapes(prefix, unit, count, suffix):
     _assert_scales_linearly(prefix, unit, count, suffix)
+
+
+_ESC = r'"k7\"SECRETone"'
+
+SAME_LINE_CASES = [
+    (
+        r'{"token_type": "Bearer", "password": "k7\"SECRETone"}',
+        '{"token_type": "***REDACTED***", "password": "***REDACTED***"}',
+        2,
+    ),
+    (
+        r'{"password": "k7\"SECRETone", "secret": "m2\"SECRETtwo"}',
+        '{"password": "***REDACTED***", "secret": "***REDACTED***"}',
+        2,
+    ),
+    ("password='a''SECRETone', secret='b''SECRETtwo'", "password='***REDACTED***', secret='***REDACTED***'", 2),
+    (
+        f"password={_ESC} token='c''SECRETtwo' secret={_ESC}",
+        "password=\"***REDACTED***\" token='***REDACTED***' secret=\"***REDACTED***\"",
+        3,
+    ),
+    (
+        r"""token='d\'SECRETone', password="e""SECRETtwo" """,
+        """token='***REDACTED***', password="***REDACTED***" """,
+        2,
+    ),
+    (f'password="" secret={_ESC}', 'password="" secret="***REDACTED***"', 1),
+    (
+        r'{\"token_type\": \"Bearer\", \"password\": \"k7\\\"SECRETone\"}',
+        r'{\"token_type\": \"***REDACTED***\", \"password\": \"***REDACTED***\"}',
+        2,
+    ),
+    # Quoted and unquoted values mixed without spaces.
+    (
+        f"password={_ESC},token=abc123,secret={_ESC}",
+        'password="***REDACTED***",token=***REDACTED***"***REDACTED***"',
+        3,
+    ),
+    # An unterminated or nested value later on the line still takes the rest of that line only.
+    (
+        f"password={_ESC} secret='SECRETtwo and more\ntoken={_ESC} x",
+        "password=\"***REDACTED***\" secret='***REDACTED***\ntoken=\"***REDACTED***\" x",
+        3,
+    ),
+]
+
+
+@pytest.mark.parametrize("text,expected,count", SAME_LINE_CASES)
+def test_redaction_continues_after_a_quoted_value_on_the_same_line(text, expected, count):
+    out, n = redact(text)
+    assert "SECRET" not in out
+    assert (out, n) == (expected, count)
+    assert redact(out) == (out, 0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password="a" secret="b password:\nSECRETnext',
+        r'password="a" secret="x\"y, api_key" = SECRETafter',
+    ],
+)
+def test_later_quoted_value_keeps_redaction_of_what_follows_it(text):
+    out, _ = redact(text)
+    assert "SECRET" not in out
+    assert redact(out) == (out, 0)
+
+
+@pytest.mark.parametrize(
+    "prefix,unit,count,suffix",
+    [
+        pytest.param("", 'password="a\\"b" ', 28_000, "", id="many-escaped-inner-quote-values-450KB"),
+        pytest.param("", "password='a''b' ", 28_000, "", id="many-doubled-quote-values-one-line-450KB"),
+        pytest.param("", 'password="" ', 37_500, "", id="many-empty-values-450KB"),
+        pytest.param("", 'password="a\\"b"\n', 28_000, "", id="many-escaped-inner-quote-lines-450KB"),
+        pytest.param('password="a" ' * 10_000, 'password=\\"', 25_000, "", id="closed-values-then-openers-430KB"),
+        pytest.param("", 'password="" password=\\\\"x ', 16_000, "", id="empty-values-and-openers-450KB"),
+    ],
+)
+def test_redact_timing_on_many_values_per_line(prefix, unit, count, suffix):
+    _assert_scales_linearly(prefix, unit, count, suffix)
