@@ -34,6 +34,9 @@ def build_record(node: dict, diff: str, redact_fn, *, diff_unavailable: bool = F
     def _login(obj: dict | None) -> str | None:
         return clean_opt(obj.get("login")) if obj else None
 
+    def _is_bot_author(obj: dict | None) -> bool:
+        return bool(obj) and obj.get("__typename") == "Bot"
+
     def clean_hunk(text: str | None) -> str | None:
         # Redact before capping so a secret cut by the cap cannot survive as an unredacted prefix.
         if text is None:
@@ -59,6 +62,7 @@ def build_record(node: dict, diff: str, redact_fn, *, diff_unavailable: bool = F
                 "comments": [
                     {
                         "author": _login(c["author"]),
+                        "author_is_bot": _is_bot_author(c["author"]),
                         "body": clean(c["body"]),
                         "path": clean_opt(c.get("path")),
                         # Absent on nodes and records from before these fields were collected.
@@ -74,13 +78,24 @@ def build_record(node: dict, diff: str, redact_fn, *, diff_unavailable: bool = F
         )
 
     reviews = [
-        {"author": _login(r["author"]), "state": r["state"], "body": clean(r["body"])} for r in node["reviews"]["nodes"]
+        {
+            "author": _login(r["author"]),
+            "author_is_bot": _is_bot_author(r["author"]),
+            "state": r["state"],
+            "body": clean(r["body"]),
+        }
+        for r in node["reviews"]["nodes"]
     ]
 
     # Records from before top-level comments were collected, and fakes, have no "comments" connection.
     comments_connection = node.get("comments") or {"nodes": []}
     conversation_comments = [
-        {"author": _login(c.get("author")), "body": clean(c.get("body")), "created_at": c.get("createdAt")}
+        {
+            "author": _login(c.get("author")),
+            "author_is_bot": _is_bot_author(c.get("author")),
+            "body": clean(c.get("body")),
+            "created_at": c.get("createdAt"),
+        }
         for c in comments_connection["nodes"]
     ]
 
@@ -126,6 +141,7 @@ def build_record(node: dict, diff: str, redact_fn, *, diff_unavailable: bool = F
         "title": title,
         "body": body,
         "author": _login(node.get("author")),
+        "author_is_bot": _is_bot_author(node.get("author")),
         "state": node["state"],
         "merged_at": node.get("mergedAt"),
         "created_at": node.get("createdAt"),

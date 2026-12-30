@@ -169,7 +169,9 @@ a private deployment override. A gateway that implements inference without
 Configure history access and opt in to generation above. Mining sends bounded
 review text, inline diff context, titles and marked CI fixes to the selected
 model. It excludes bot reviews and author replies. Review the evidence yourself
-before approving. A model can cite a real PR and still misunderstand it.
+before approving. Records store whether GitHub reports each author as a bot.
+Records saved by earlier versions lack this and only a few bot logins are
+recognized in them. Run a backfill to add the author type. A model can cite a real PR and still misunderstand it.
 
 ```sh
 rules-miner mine --repo example/widgets

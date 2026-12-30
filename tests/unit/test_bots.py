@@ -50,3 +50,10 @@ def test_bot_logins_are_classified_as_bots(login: str):
 )
 def test_human_lookalike_and_empty_logins_are_not_bots(login: str | None):
     assert not is_bot(login)
+
+
+def test_recorded_author_type_marks_an_unlisted_login_as_a_bot():
+    assert is_bot("example-reviewer-app", True)
+    assert not is_bot("example-reviewer-app", False)
+    # Records saved before the type was collected have no flag.
+    assert is_bot("dependabot", None)

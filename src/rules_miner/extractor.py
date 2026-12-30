@@ -168,14 +168,15 @@ def _record(record: dict) -> dict:
     # Bot output and the PR author's own replies carry no reviewer expectation.
     author = _normalise(record.get("author")).casefold()
 
-    def noise(login) -> bool:
-        return is_bot(login) or (bool(author) and _normalise(login).casefold() == author)
+    def noise(item: dict) -> bool:
+        login = item.get("author")
+        return is_bot(login, item.get("author_is_bot")) or (bool(author) and _normalise(login).casefold() == author)
 
     resolved_comments: list[tuple[str, dict, str, int, str | None]] = []
     unresolved_comments: list[tuple[str, dict, str, int, str | None]] = []
     reviews: list[tuple[str, dict, str, int, str | None]] = []
     for review in record.get("reviews", []):
-        if review.get("body") and not noise(review.get("author")):
+        if review.get("body") and not noise(review):
             fields = {
                 "state": _field(review.get("state"), MAX_FIELD_CHARS),
                 "author": _field(review.get("author"), MAX_FIELD_CHARS),
@@ -184,7 +185,7 @@ def _record(record: dict) -> dict:
     for thread in record.get("review_threads", []):
         resolved = bool(thread.get("is_resolved"))
         for comment in thread.get("comments", []):
-            if comment.get("body") and not noise(comment.get("author")):
+            if comment.get("body") and not noise(comment):
                 fields = {
                     "author": _field(comment.get("author"), MAX_FIELD_CHARS),
                     "path": _field(comment.get("path"), MAX_FIELD_CHARS),

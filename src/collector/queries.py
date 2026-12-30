@@ -7,7 +7,7 @@ query($owner:String!, $name:String!, $cursor:String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title body state mergedAt createdAt updatedAt
-        author { login }
+        author { __typename login }
         reviewRequests(first:20) {
           nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
         }
@@ -20,12 +20,12 @@ query($owner:String!, $name:String!, $cursor:String) {
             isResolved
             comments(first:50) {
               totalCount
-              nodes { author { login } body path diffHunk line originalLine createdAt outdated }
+              nodes { author { __typename login } body path diffHunk line originalLine createdAt outdated }
             }
           }
         }
-        reviews(first:50) { totalCount nodes { author { login } state body } }
-        comments(last:50) { totalCount nodes { author { login } body createdAt } }
+        reviews(first:50) { totalCount nodes { author { __typename login } state body } }
+        comments(last:50) { totalCount nodes { author { __typename login } body createdAt } }
         closingIssuesReferences(first:20) { nodes { number title } }
         latestStatus: commits(last:1) {
           nodes { commit { statusCheckRollup { state } } }

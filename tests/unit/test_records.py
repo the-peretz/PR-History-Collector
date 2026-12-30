@@ -61,6 +61,7 @@ RECORD_KEYS = {
     "title",
     "body",
     "author",
+    "author_is_bot",
     "state",
     "merged_at",
     "created_at",
@@ -345,7 +346,7 @@ def test_node_without_comments_connection():
 
 
 def test_pr_page_query_fetches_newest_top_level_comments():
-    assert "comments(last:50) { totalCount nodes { author { login } body createdAt } }" in PR_PAGE_QUERY
+    assert "comments(last:50) { totalCount nodes { author { __typename login } body createdAt } }" in PR_PAGE_QUERY
 
 
 def _first_comment(rec):
@@ -412,3 +413,22 @@ def test_query_requests_inline_comment_code_context():
 def test_build_record_flags_a_partial_diff():
     assert "diff" in build_record(NODE, PartialDiff("d"), redact)["truncated"]
     assert "diff" not in build_record(NODE, "d", redact)["truncated"]
+
+
+def test_build_record_stores_whether_each_author_is_a_bot():
+    node = copy.deepcopy(NODE)
+    app = {"__typename": "Bot", "login": "example-reviewer-app"}
+    node["author"] = app
+    node["reviews"]["nodes"][0]["author"] = app
+    node["comments"]["nodes"][0]["author"] = app
+    node["reviewThreads"]["nodes"][0]["comments"]["nodes"][0]["author"] = None
+    rec = build_record(node, "", redact)
+    assert rec["author_is_bot"] is True
+    assert rec["reviews"][0]["author_is_bot"] is True
+    assert rec["conversation_comments"][0]["author_is_bot"] is True
+    assert rec["review_threads"][0]["comments"][0]["author_is_bot"] is False
+
+
+def test_listing_requests_every_author_type():
+    assert PR_PAGE_QUERY.count("author { __typename login }") == 4
+    assert PR_PAGE_QUERY.count("author {") == 4
