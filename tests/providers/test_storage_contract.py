@@ -25,7 +25,8 @@ def test_replacement_and_missing(store):
 def test_checkpoint_and_records(store):
     storage = Storage.from_store(store)
     assert storage.store is store
-    empty = dict.fromkeys(("resume_cursor", "watermark", "resume_since", "backfill_cursor", "covered_since"))
+    keys = ("resume_cursor", "watermark", "resume_since", "backfill_cursor", "covered_since")
+    empty = dict.fromkeys(keys + ("backfill_head", "backfill_floor"))
     assert storage.read_checkpoint("Org", "Repo") == empty
     storage.write_checkpoint("Org", "Repo", "next", "then")
     assert storage.read_checkpoint("org", "repo") == empty | {"resume_cursor": "next", "watermark": "then"}

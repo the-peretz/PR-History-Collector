@@ -420,7 +420,7 @@ def test_run_failing_repo_does_not_block_next_repo(caplog):
 
 def test_run_resumes_from_stored_cursor():
     cfg = _cfg(["example/widgets"])
-    gh = FakeGH({"example/widgets": []})
+    gh = FakeGH({"example/widgets": [_page([_node(3)])]})
     storage = _storage({"resume_cursor": "C0", "watermark": None})
 
     run(
@@ -1282,7 +1282,8 @@ def test_collection_leaves_an_interrupted_backfill_where_it_was(s3):
     assert {7, 8} <= _saved(s3)
     gh = PagedGH(newer)
     _collect(gh, s3, full_backfill=True)
-    assert sorted(gh.requested) == [1, 2]
+    # The rest of the backfill, then the catch-up down to the newest PR it had seen.
+    assert sorted(gh.requested) == [1, 2, 6, 7, 8]
 
 
 def test_cursor_saved_without_a_mode_is_ignored(s3):
@@ -1392,3 +1393,154 @@ def test_bad_pr_without_updated_at_does_not_record_the_widened_window(s3):
     _collect(FakeGH({"example/widgets": [_page([_merged(6, _ts(10)), no_updated_at])]}), s3, months=36)
 
     assert _checkpoint(s3) == before
+
+
+class BudgetGH(PagedGH):
+    """Fails once `budget` pages have been served in total, across every walk of the run."""
+
+    def __init__(self, nodes, budget, page_size=2):
+        super().__init__(nodes, page_size)
+        self.budget = budget
+
+    def _pages(self, rest):
+        for page in super()._pages(rest):
+            if self.budget == 0:
+                raise GitHubGraphQLError("GraphQL errors: timeout")
+            self.budget -= 1
+            yield page
+
+
+def _bumped_history(number, at):
+    return [n | {"updatedAt": at} if n["number"] == number else n for n in _HISTORY]
+
+
+def test_resumed_backfill_collects_prs_merged_after_it_started(s3):
+    _collect(InterruptedGH(_HISTORY, pages=1), s3, months=1, full_backfill=True)
+    later = [_merged(10, "2026-09-15T00:00:00Z"), _merged(9, "2026-07-10T00:00:00Z"), *_HISTORY]
+    # The narrow window leaves PR 9 out.
+    _collect(PagedGH(later), s3, months=1, now="2026-09-20T00:00:00Z")
+    assert 9 not in _saved(s3)
+
+    _collect(PagedGH(later), s3, full_backfill=True, now="2026-09-20T00:00:00Z")
+
+    assert _saved(s3) == {1, 2, 3, 4, 5, 6, 9, 10}
+
+
+def test_resumed_backfill_collects_an_old_pr_that_moved_to_the_top(s3):
+    _collect(InterruptedGH(_HISTORY, pages=1), s3, full_backfill=True)
+    later = [_merged(7, _ts(18)), *_bumped_history(1, _ts(15))]
+    _collect(PagedGH(later), s3)
+    assert 1 not in _saved(s3)
+    gh = PagedGH(later)
+
+    _collect(gh, s3, full_backfill=True)
+
+    assert _saved(s3) == {1, 2, 3, 4, 5, 6, 7}
+    assert _checkpoint(s3)["covered_since"].startswith("0000")
+
+
+def test_catch_up_stops_at_the_head_and_includes_equal_timestamps(s3):
+    _collect(InterruptedGH(_HISTORY, pages=1), s3, full_backfill=True)
+    # PR 7 shares the newest timestamp the first leg saw.
+    gh = PagedGH([_merged(7, _ts(10)), *_HISTORY])
+
+    _collect(gh, s3, full_backfill=True)
+
+    assert 7 in _saved(s3)
+    assert 5 not in gh.requested
+
+
+@pytest.mark.parametrize("budget", [2, 3])
+def test_interrupted_catch_up_is_completed_by_the_next_backfill(s3, budget):
+    _collect(InterruptedGH(_HISTORY, pages=2), s3, full_backfill=True)
+    moved = [_merged(number, _ts(number + 5)) for number in range(7, 12)]
+    later = [*moved, *_HISTORY]
+    # One page finishes the first walk, so the run fails before or during the catch-up.
+    summary = _collect(BudgetGH(later, budget - 1), s3, full_backfill=True)
+    assert summary["repos_failed"] == 1
+    assert _checkpoint(s3)["covered_since"] is None
+
+    summary = _collect(PagedGH(later), s3, full_backfill=True)
+
+    assert summary["repos_failed"] == 0
+    assert _saved(s3) == set(range(1, 12))
+    assert _checkpoint(s3)["covered_since"].startswith("0000")
+    gh = PagedGH(later)
+    _collect(gh, s3, full_backfill=True)
+    assert sorted(gh.requested) == list(range(1, 12))
+
+
+def test_narrow_run_does_not_lose_a_pr_the_wide_run_failed_on(s3):
+    recent = _ts(8)
+    merged_at = {"mergedAt": "2026-01-10T00:00:00Z"}
+    rest = [_merged(6, _ts(10)), _merged(3, "2025-06-10T00:00:00Z")]
+    good = [_merged(4, recent) | merged_at, *rest]
+    _collect(PagedGH([_bad_node(4, recent) | merged_at, *rest]), s3, months=36)
+    _collect(PagedGH(good), s3, months=1)
+
+    _collect(PagedGH(good), s3, months=36)
+
+    assert 4 in _saved(s3)
+
+
+def test_daily_runs_with_comments_on_old_merges_do_not_rescan(s3):
+    nodes = list(_HISTORY)
+    _collect(PagedGH(nodes), s3, months=1)
+    for day in range(21, 25):
+        # Yesterday's window held this merge and today's does not; a comment keeps it above the watermark.
+        old = _merged(20 + day, _ts(day - 1)) | {"mergedAt": f"2026-05-{day}T12:00:00Z"}
+        nodes.append(old)
+        gh = PagedGH(nodes)
+
+        _collect(gh, s3, months=1, now=f"2026-06-{day}T00:00:00Z")
+
+        assert not {1, 2, 3, 4} & set(gh.requested)
+
+
+def test_only_a_clean_backfill_clears_the_collection_cursor(s3):
+    _collect(InterruptedGH(_HISTORY, pages=1), s3)
+    before = _checkpoint(s3)
+    assert before["resume_cursor"]
+    kept = {key: before[key] for key in ("resume_cursor", "resume_since")}
+
+    _collect(InterruptedGH(_HISTORY, pages=1), s3, full_backfill=True)
+    assert kept.items() <= _checkpoint(s3).items()
+    _collect(PagedGH([_bad_node(6, _ts(10))]), s3, full_backfill=True)
+    assert kept.items() <= _checkpoint(s3).items()
+
+    _collect(PagedGH(_HISTORY), s3, full_backfill=True)
+
+    assert _checkpoint(s3)["resume_cursor"] is None
+    assert _checkpoint(s3)["resume_since"] is None
+
+
+def test_resumed_collection_with_nothing_below_its_cursor_starts_over(s3):
+    s3.objects["_checkpoints/example/widgets.json"] = json.dumps(
+        {"resume_cursor": _ts(6), "resume_since": "2000-01-01T00:00:00Z", "watermark": _ts(8)}
+    ).encode()
+    gh = PagedGH([_merged(8, _ts(19)), _merged(7, _ts(18)), _merged(5, _ts(5))])
+
+    _collect(gh, s3)
+
+    assert sorted(gh.requested) == [7, 8]
+    assert _checkpoint(s3)["watermark"] == _ts(19)
+
+
+def test_resumed_collection_with_an_empty_page_after_its_cursor_starts_over(s3, monkeypatch):
+    from collector.storage import Storage
+
+    write = Storage.write_checkpoint
+
+    def die_on_final_write(self, org, repo, resume_cursor, watermark, **extra):
+        if resume_cursor is None:
+            raise OSError("killed")
+        write(self, org, repo, resume_cursor, watermark, **extra)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Storage, "write_checkpoint", die_on_final_write)
+        _collect(PagedGH([_merged(1, _ts(5))]), s3)
+    assert _checkpoint(s3)["resume_cursor"] == _ts(5)
+
+    _collect(PagedGH([_merged(2, _ts(18)), _merged(1, _ts(5))]), s3)
+
+    assert 2 in _saved(s3)

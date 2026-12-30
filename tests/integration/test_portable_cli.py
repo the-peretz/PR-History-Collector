@@ -53,15 +53,18 @@ def test_filesystem_restart(portable, github, tmp_path, monkeypatch, capsys, exp
         monkeypatch.setenv("DATA_DIR", str(root))
         monkeypatch.setenv("STORAGE_PROVIDER", "filesystem")
         monkeypatch.setenv("INGESTION_PROVIDER", "none")
-    github.mock(side_effect=[page_response(_page([], True)), httpx.Response(401), page_response(_page([_node(1)]))])
+    # The restart resumes at the saved cursor, then catches up from the first page.
+    rest = page_response(_page([_node(1)]))
+    github.mock(side_effect=[page_response(_page([], True)), httpx.Response(401), rest, rest])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 1
     assert json.loads(capsys.readouterr().out)["run_failed"]
     cli.main()
     summary = json.loads(capsys.readouterr().out)
-    assert summary["collected"] == 1 and not summary["run_failed"]
-    assert json.loads(github.calls.last.request.content)["variables"]["cursor"] == "C1"
+    assert summary["collected"] == 2 and not summary["run_failed"]
+    queries = [c.request.content for c in github.calls if c.request.url.path == "/graphql"]
+    assert [json.loads(q)["variables"]["cursor"] for q in queries] == [None, "C1", "C1", None]
     assert (root / "prs/org=example/repo=widgets/year=2026/1.json").is_file()
     assert len(list((root / "_runs").glob("*.json"))) == 2
     portable.assert_not_called()

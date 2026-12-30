@@ -54,10 +54,21 @@ _runs/<run-id>.json
 
 Collection-only runs process repositories sequentially, print a JSON summary
 to stdout and exit nonzero on failure or a busy repository. Rerun with the
-same store to retry. A checkpoint tracks the update watermark and a page cursor for each mode, so a
-collection and a full backfill each resume only their own interrupted run. A
-cursor saved by an earlier version is ignored and that walk starts again from the
-first page.
+same store to retry. A checkpoint tracks the update watermark and a page cursor
+for each mode, so a collection and a full backfill each resume only their own
+interrupted run. A cursor saved by an earlier version is ignored and that walk
+starts again from the first page. A resumed collection that finds nothing left to
+read past its cursor starts over from the first page in the same run. Otherwise a
+resumed collection reads only below its cursor, so newer merges may wait for the
+next run.
+
+A resumed backfill reads the rest of the list, then returns to the first page and
+reads down to the newest update it had seen before the interruption, regardless
+of the history window. This picks up PRs merged or updated in the meantime, and
+saves some PRs again. The backfill counts as complete only after that catch-up,
+which can also be interrupted and resumed. A backfill that completes drops any
+unfinished collection cursor. A backfill with a failed PR starts from the first
+page next time.
 
 The checkpoint also records where the history window started. Raising
 `SINCE_MONTHS` makes the next collection ignore the watermark and read the whole
@@ -66,6 +77,14 @@ with managed ingestion, counts them toward the embedding spend estimate again. A
 checkpoint from an earlier version has no window start, so its watermark is
 trusted and the current window is recorded on the next successful run. If you
 widened the window before upgrading, run one full backfill to get the older PRs.
+
+A collection can also move the recorded start later: when it leaves out a PR at
+or above the watermark that the recorded window includes but the current one does
+not. A later request for an older start then reads that window again. This
+happens when an old PR gets new activity after it slides out of the window,
+including after a full backfill. Daily runs with an unchanged `SINCE_MONTHS` do
+not rescan.
+
 Repeated PRs replace the same keys. Individual writes can succeed before an
 interruption, so a partial set of objects or a stale running status can remain.
 Local lock files persist after release. S3 locks can remain for 25 hours after

@@ -76,6 +76,46 @@ def _watermark_after_skips(watermark: str | None, skipped_updated: list[str | No
     return min(skipped_updated)
 
 
+def _save_pr(
+    gh: Source,
+    storage: Storage,
+    guard: SpendGuard | None,
+    redact_fn,
+    org: str,
+    repo: str,
+    node: dict,
+    stats: CollectionStats,
+    spend_state: SpendState | None,
+) -> None:
+    diff_unavailable = False
+    try:
+        diff = gh.get_diff(org, repo, node["number"])
+    except DiffUnavailable:
+        log.warning("diff_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
+        try:
+            diff = gh.get_pull_files_patch(org, repo, node["number"])
+            stats.diff_from_files_fallback += 1
+            log.info("diff_from_files_fallback repo=%s/%s pr=%d", org, repo, node["number"])
+        except DiffUnavailable:
+            log.warning("files_patch_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
+            diff, diff_unavailable = "", True
+    record = build_record(node, diff, redact_fn, diff_unavailable=diff_unavailable)
+    tokens = estimate_embedding_tokens(org, repo, record) if guard is not None else 0
+    year = parse_year(node.get("mergedAt"), node.get("createdAt"))
+    if guard is not None:
+        # Reserve before publishing. A failed PUT may still have reached
+        # S3, so retain the estimate even when write_record raises.
+        _reserve(spend_state, guard.tokens + tokens)
+    try:
+        storage.write_record(org, repo, year, node["number"], record)
+        stats.collected += 1
+        if diff_unavailable:
+            stats.diff_unavailable += 1
+    finally:
+        if guard is not None:
+            guard.add_tokens(tokens)
+
+
 def _collect_repo(
     cfg: CollectionConfig,
     gh: Source,
@@ -107,93 +147,96 @@ def _collect_repo(
     covered = ckpt.get("covered_since")
     watermark = None if covered and since_iso < covered else stored
 
-    def save(cursor: str | None, mark: str | None, mark_since: str | None) -> None:
+    # A resumed backfill never sees what moved above its cursor. `head` is the newest update seen when
+    # the current walk started; `floor` is where a catch-up walk for an earlier head stops.
+    head = ckpt.get("backfill_head")
+    floor = ckpt.get("backfill_floor")
+
+    def save(cursor: str | None, mark: str | None, mark_since: str | None, clean: bool = False) -> None:
         extra = {}
         if extended and cfg.full_backfill:
-            # Leave the collection cursor as it was.
-            extra = {"resume_since": ckpt["resume_since"], "backfill_cursor": cursor}
-            cursor = ckpt["resume_cursor"]
+            # A clean backfill has saved everything a collection cursor was still to reach.
+            kept, kept_since = (None, None) if clean else (ckpt["resume_cursor"], ckpt["resume_since"])
+            extra = {"resume_since": kept_since, "backfill_cursor": cursor}
+            extra |= {"backfill_head": head, "backfill_floor": floor}
+            cursor = kept
         elif extended:
             extra = {"resume_since": since_iso if cursor else None, "backfill_cursor": ckpt["backfill_cursor"]}
+            extra |= {"backfill_head": ckpt.get("backfill_head"), "backfill_floor": ckpt.get("backfill_floor")}
         if extended:
             extra["covered_since"] = mark_since
         storage.write_checkpoint(org, repo, cursor, mark, **extra)
 
     log.info("repo_start repo=%s/%s resuming=%s", org, repo, resume_cursor is not None)
     max_updated = stored
-    reached_seen = False
     pages = 0
     repo_collected = 0
     scanned = 0
     skipped = 0
     skipped_updated: list[str | None] = []
+    # Set when this window leaves out a merge that the recorded one still promises.
+    narrowed = False
 
-    for page in gh.iter_pr_pages(org, repo, resume_cursor):
-        pages += 1
-        for node in page["nodes"]:
-            updated = node.get("updatedAt")
-            if not cfg.full_backfill and updated and (updated < since_iso or (watermark and updated < watermark)):
-                reached_seen = True
+    while True:
+        stop_below = floor if cfg.full_backfill else max(since_iso, watermark or since_iso)
+        reached_seen = False
+        for index, page in enumerate(gh.iter_pr_pages(org, repo, resume_cursor)):
+            pages += 1
+            if index == 0 and resume_cursor is None:
+                head = max((n["updatedAt"] for n in page["nodes"] if n.get("updatedAt")), default=None)
+            for node in page["nodes"]:
+                updated = node.get("updatedAt")
+                if stop_below and updated and updated < stop_below:
+                    reached_seen = True
+                    break
+                scanned += 1
+                if updated and (max_updated is None or updated > max_updated):
+                    max_updated = updated
+                try:
+                    if not should_keep(node, since_iso, cfg.full_backfill):
+                        merged_at = node.get("mergedAt") or ""
+                        if covered and node["state"] == "MERGED" and covered <= merged_at < since_iso:
+                            narrowed = True
+                        continue
+                    before = stats.collected
+                    _save_pr(gh, storage, guard, redact_fn, org, repo, node, stats, spend_state)
+                    repo_collected += stats.collected - before
+                except (SpendLimitExceeded, ReservationFailed):
+                    raise
+                except Exception as exc:
+                    skipped += 1
+                    skipped_updated.append(updated)
+                    log.error(
+                        "pr_failed repo=%s/%s pr=%s error=%s",
+                        org,
+                        repo,
+                        node.get("number"),
+                        type(exc).__name__,
+                    )
+            # Only a fresh full backfill scans the entire GraphQL connection.
+            total = page.get("totalCount") if cfg.full_backfill and not resume_cursor and not floor else None
+            progress.publish(getattr(storage, "store", None), f"{org}/{repo}", scanned, repo_collected, total)
+            if reached_seen:
                 break
-            scanned += 1
-            if updated and (max_updated is None or updated > max_updated):
-                max_updated = updated
-            try:
-                if not should_keep(node, since_iso, cfg.full_backfill):
-                    continue
-                diff_unavailable = False
-                try:
-                    diff = gh.get_diff(org, repo, node["number"])
-                except DiffUnavailable:
-                    log.warning("diff_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
-                    try:
-                        diff = gh.get_pull_files_patch(org, repo, node["number"])
-                        stats.diff_from_files_fallback += 1
-                        log.info("diff_from_files_fallback repo=%s/%s pr=%d", org, repo, node["number"])
-                    except DiffUnavailable:
-                        log.warning("files_patch_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
-                        diff, diff_unavailable = "", True
-                record = build_record(node, diff, redact_fn, diff_unavailable=diff_unavailable)
-                tokens = estimate_embedding_tokens(org, repo, record) if guard is not None else 0
-                year = parse_year(node.get("mergedAt"), node.get("createdAt"))
-                if guard is not None:
-                    # Reserve before publishing. A failed PUT may still have reached
-                    # S3, so retain the estimate even when write_record raises.
-                    _reserve(spend_state, guard.tokens + tokens)
-                try:
-                    storage.write_record(org, repo, year, node["number"], record)
-                    stats.collected += 1
-                    repo_collected += 1
-                    if diff_unavailable:
-                        stats.diff_unavailable += 1
-                finally:
-                    if guard is not None:
-                        guard.add_tokens(tokens)
-            except (SpendLimitExceeded, ReservationFailed):
-                raise
-            except Exception as exc:
-                skipped += 1
-                skipped_updated.append(updated)
-                log.error(
-                    "pr_failed repo=%s/%s pr=%s error=%s",
-                    org,
-                    repo,
-                    node.get("number"),
-                    type(exc).__name__,
-                )
-        # Only a fresh full backfill scans the entire GraphQL connection.
-        total = page.get("totalCount") if cfg.full_backfill and not resume_cursor else None
-        progress.publish(getattr(storage, "store", None), f"{org}/{repo}", scanned, repo_collected, total)
-        if reached_seen:
-            break
-        # Keep the last complete page as the resume point until all retries are resolved.
-        if not skipped:
-            save(page["pageInfo"]["endCursor"], stored, covered)
+            # Keep the last complete page as the resume point until all retries are resolved.
+            if not skipped:
+                save(page["pageInfo"]["endCursor"], stored, covered)
 
+        if extended and cfg.full_backfill and resume_cursor and not skipped:
+            # Catch up from the first page. Recorded before walking, so an interruption cannot lose it.
+            floor, head, resume_cursor = head or floor, None, None
+            save(None, stored, covered)
+        elif not cfg.full_backfill and resume_cursor and not scanned:
+            # Nothing past the cursor is wanted any more, but merges above it may be waiting.
+            resume_cursor = None
+        else:
+            break
+
+    head = floor = None
     # Stopping at a watermark inside the window keeps the older coverage; otherwise it starts at this window.
     if cfg.full_backfill:
         new_covered = ALL_HISTORY
-    elif watermark and watermark >= since_iso:
+    elif watermark and watermark >= since_iso and not narrowed:
         new_covered = min(covered or since_iso, since_iso)
     else:
         new_covered = since_iso
@@ -214,7 +257,7 @@ def _collect_repo(
         )
         return False
 
-    save(None, max_updated, new_covered)
+    save(None, max_updated, new_covered, clean=True)
     log.info("repo_done repo=%s/%s collected=%d pages=%d watermark=%s", org, repo, repo_collected, pages, max_updated)
     return True
 
