@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from core.contracts import PartialDiff
+
 from .kb_doc import render_kb_document
 
 
@@ -104,6 +106,7 @@ def build_record(node: dict, diff: str, redact_fn, *, diff_unavailable: bool = F
     truncated = [
         name
         for name, flagged in [
+            ("diff", not diff_unavailable and isinstance(diff, PartialDiff)),
             ("files", _is_truncated(node["files"])),
             ("commits", _is_truncated(node["commits"])),
             ("review_threads", _is_truncated(node["reviewThreads"])),

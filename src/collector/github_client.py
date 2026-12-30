@@ -8,6 +8,8 @@ from typing import Callable, Iterator, NoReturn
 
 import httpx
 
+from core.contracts import PartialDiff
+
 from .github_auth import TokenProvider
 from .queries import PR_PAGE_QUERY
 
@@ -312,15 +314,17 @@ class GitHubClient:
     def get_pull_files_patch(self, owner: str, repo: str, number: int, max_pages: int = 10) -> str:
         """Per-file patches from GET /pulls/{n}/files as diff blocks, for PRs whose full diff is refused.
 
-        Files without a `patch` (binary, or too large for GitHub to inline) are skipped. A failure after
-        the first page keeps the pages already read.
+        Files without a `patch` (binary, or too large for GitHub to inline) are skipped. A permanent refusal
+        after the first page, or files left beyond max_pages, returns a PartialDiff. Transient failures on
+        any page propagate so the PR is retried.
         """
         path = f"/repos/{owner}/{repo}/pulls/{number}/files"
         blocks: list[str] = []
+        partial = False
         for page in range(1, max_pages + 1):
             try:
                 files = self._fetch_files_page(path, page)
-            except (DiffUnavailable, httpx.HTTPError) as exc:
+            except DiffUnavailable as exc:
                 if page == 1:
                     raise
                 log.warning(
@@ -331,6 +335,7 @@ class GitHubClient:
                     page - 1,
                     type(exc).__name__,
                 )
+                partial = True
                 break
             for f in files:
                 patch = f.get("patch")
@@ -342,10 +347,13 @@ class GitHubClient:
             if len(files) < 100:
                 break
         else:
+            # A full last page: assume more files follow rather than call the diff complete.
+            partial = True
             log.warning("files_patch_truncated repo=%s/%s pr=%d max_pages=%d", owner, repo, number, max_pages)
         if not blocks:
             raise DiffUnavailable("no file patches")
-        return "".join(blocks)
+        text = "".join(blocks)
+        return PartialDiff(text) if partial else text
 
     def iter_pr_pages(self, owner: str, repo: str, cursor: str | None) -> Iterator[dict]:
         configured = f"{owner}/{repo}"

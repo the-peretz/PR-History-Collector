@@ -6,6 +6,7 @@ from collector.kb_doc import MAX_DOC_CHARS, render_kb_document
 from collector.queries import PR_PAGE_QUERY
 from collector.records import HUNK_MAX_CHARS, HUNK_TRUNCATION_MARKER, build_record, estimate_embedding_tokens
 from collector.redact import redact
+from core.contracts import PartialDiff
 
 NODE = {
     "number": 7,
@@ -406,3 +407,8 @@ def test_long_hunk_without_header_keeps_tail():
 def test_query_requests_inline_comment_code_context():
     for field in ("diffHunk", "originalLine", "outdated"):
         assert field in PR_PAGE_QUERY
+
+
+def test_build_record_flags_a_partial_diff():
+    assert "diff" in build_record(NODE, PartialDiff("d"), redact)["truncated"]
+    assert "diff" not in build_record(NODE, "d", redact)["truncated"]

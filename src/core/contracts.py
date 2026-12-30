@@ -11,6 +11,10 @@ class CollectionConfig(Protocol):
     def since_months(self) -> int: ...
 
 
+class PartialDiff(str):
+    """A diff with files missing. Returned by get_pull_files_patch so the record can say so."""
+
+
 class Source(Protocol):
     def iter_pr_pages(self, owner: str, repo: str, cursor: str | None) -> Iterator[dict]: ...
     def get_diff(self, owner: str, repo: str, number: int) -> str: ...

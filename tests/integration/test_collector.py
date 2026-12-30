@@ -7,6 +7,7 @@ from collector.collector import parse_year, run, should_keep
 from collector.github_client import DiffUnavailable, GitHubGraphQLError
 from collector.redact import redact
 from collector.spend_guard import SpendGuard, SpendGuardNotSeeded
+from core.contracts import PartialDiff
 
 
 def _node(number, updated="2026-01-01T00:00:00Z", body="b"):
@@ -386,6 +387,17 @@ def test_run_fallback_failure_keeps_diff_unavailable():
     assert summary["diff_unavailable"] == 1
     assert summary["diff_from_files_fallback"] == 1
     assert cw.metrics["PRsDiffUnavailable"] == (1.0, "Count")
+
+
+def test_run_marks_a_record_built_from_a_partial_file_patch():
+    gh = FakeGH(
+        {"example/widgets": [_page([_node(8)])]},
+        diff_errors={8},
+        patch_texts={8: PartialDiff("diff --git a/x b/x\n+partial")},
+    )
+    storage = _storage()
+    _run_simple(gh, storage, FakeCW())
+    assert _written(storage)[8]["truncated"] == ["diff"]
 
 
 def test_run_failing_repo_does_not_block_next_repo(caplog):

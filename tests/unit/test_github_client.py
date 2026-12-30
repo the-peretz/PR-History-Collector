@@ -7,6 +7,7 @@ import respx
 from collector.github_auth import TokenProvider
 from collector.github_client import DiffUnavailable, GitHubClient, GitHubGraphQLError
 from collector.queries import PR_PAGE_QUERY
+from core.contracts import PartialDiff
 
 TEST_PRIVATE_KEY: str
 TOKEN_URL = "https://api.github.com/app/installations/987654/access_tokens"
@@ -704,30 +705,53 @@ def test_get_pull_files_patch_warns_when_max_pages_truncates(caplog):
 
 
 @respx.mock
-def test_get_pull_files_patch_keeps_earlier_pages_when_a_later_page_fails(caplog):
+def test_get_pull_files_patch_keeps_earlier_pages_after_a_later_permanent_refusal(caplog):
     _mock_token()
     respx.get(FILES_URL).mock(
         side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(404, text="gone")]
     )
     gh, http, _ = _client()
-    with caplog.at_level(logging.WARNING):
+    with http, caplog.at_level(logging.WARNING):
         text = gh.get_pull_files_patch("example", "widgets", 7)
-    http.close()
+    assert isinstance(text, PartialDiff)
     assert text.count("diff --git") == 100
     assert "files_patch_partial" in caplog.text
+
+
+@pytest.mark.parametrize("failure", [httpx.Response(502), httpx.ReadTimeout("t")])
+@respx.mock
+def test_get_pull_files_patch_later_transient_failure_propagates(failure):
+    _mock_token()
+    respx.get(FILES_URL).mock(side_effect=[httpx.Response(200, json=_files_page(100))] + [failure] * 5)
+    gh, http, _ = _client()
+    with http, pytest.raises(httpx.HTTPError):
+        gh.get_pull_files_patch("example", "widgets", 7)
+
+
+@pytest.mark.parametrize("last,partial", [(100, True), (99, False)])
+@respx.mock
+def test_get_pull_files_patch_marks_max_pages_as_partial(last, partial):
+    _mock_token()
+    respx.get(FILES_URL).mock(
+        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(200, json=_files_page(last, 100))]
+    )
+    gh, http, _ = _client()
+    with http:
+        text = gh.get_pull_files_patch("example", "widgets", 7, max_pages=2)
+    assert isinstance(text, PartialDiff) is partial
 
 
 @respx.mock
 def test_partial_file_patch_logs_only_exception_type(caplog):
     _mock_token()
     respx.get(FILES_URL).mock(
-        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.HTTPError("private request details")]
+        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.Response(404, text="private details")]
     )
     gh, http, _ = _client()
     with http:
         gh.get_pull_files_patch("example", "widgets", 7)
-    assert "error=HTTPError" in caplog.text
-    assert "private request details" not in caplog.text
+    assert "error=DiffUnavailable" in caplog.text
+    assert "private details" not in caplog.text
 
 
 def _reviewer_error(path=("repository", "pullRequests", "nodes", 0, "reviewRequests", "nodes", 0, "requestedReviewer")):

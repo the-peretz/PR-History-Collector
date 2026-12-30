@@ -62,6 +62,10 @@ a crash. Avoid overlapping long jobs beyond that lease. Large diffs may use
 partial file patches or be marked unavailable. Nested GitHub lists such as
 reviews and comments have query limits.
 
+When file patches are missing because GitHub refused a later page or the page
+limit was reached, the record's `truncated` list includes `diff`. Temporary
+errors leave the pull request for a later run.
+
 ## Handling repository content
 
 Redaction is best effort. Pattern matching can miss secrets and remove harmless
