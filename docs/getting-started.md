@@ -27,7 +27,8 @@ From the checkout root install the CLI with `uv sync --locked --python 3.12`. Th
 
 Install the GitHub App on the selected repositories. Give it read access to
 metadata, pull requests, contents, issues, checks and commit statuses for the
-queries and diffs. Use a trusted POSIX filesystem with file locking and atomic
+queries and diffs. The organization permission "Members: read" is optional.
+Without it, teams requested for review are left out of the records. Use a trusted POSIX filesystem with file locking and atomic
 rename. The collector creates `./data` with mode `0700`. Existing storage
 directories must belong to the current user and deny group and other access.
 Use a private parent directory and avoid symlinks.

@@ -58,13 +58,24 @@ def _parse_wait(value: str | None) -> float | None:
     return parsed if parsed is not None and parsed >= 0 else None
 
 
+def _only_reviewers_hidden(body: dict) -> bool:
+    """True when data came back and every error is a requested reviewer the App may not read (e.g. a team)."""
+    errors = body.get("errors")
+    if body.get("data") is None or not isinstance(errors, list) or not errors:
+        return False
+    return all(
+        isinstance(e, dict) and isinstance(e.get("path"), list) and e["path"][-1:] == ["requestedReviewer"]
+        for e in errors
+    )
+
+
 def _graphql_rate_limited(resp: httpx.Response) -> bool:
     try:
         body = resp.json()
     except ValueError:
         return False
     errors = body.get("errors") if isinstance(body, dict) else None
-    if not isinstance(errors, list) or not errors:
+    if not isinstance(errors, list) or not errors or _only_reviewers_hidden(body):
         return False
     if _parse_float(resp.headers.get("x-ratelimit-remaining")) == 0:
         return True
@@ -242,7 +253,10 @@ class GitHubClient:
         )
         resp.raise_for_status()
         body = resp.json()
-        if "errors" in body:
+        if _only_reviewers_hidden(body):
+            # Count only: messages are free text from the API.
+            log.warning("graphql_reviewers_hidden count=%d", len(body["errors"]))
+        elif "errors" in body:
             raise GitHubGraphQLError(f"GraphQL errors: {body['errors']}")
         return body["data"]
 

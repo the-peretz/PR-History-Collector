@@ -6,6 +6,7 @@ import respx
 
 from collector.github_auth import TokenProvider
 from collector.github_client import DiffUnavailable, GitHubClient, GitHubGraphQLError
+from collector.queries import PR_PAGE_QUERY
 
 TEST_PRIVATE_KEY: str
 TOKEN_URL = "https://api.github.com/app/installations/987654/access_tokens"
@@ -727,3 +728,63 @@ def test_partial_file_patch_logs_only_exception_type(caplog):
         gh.get_pull_files_patch("example", "widgets", 7)
     assert "error=HTTPError" in caplog.text
     assert "private request details" not in caplog.text
+
+
+def _reviewer_error(path=("repository", "pullRequests", "nodes", 0, "reviewRequests", "nodes", 0, "requestedReviewer")):
+    return {"type": "FORBIDDEN", "path": list(path), "message": "Resource not accessible by integration"}
+
+
+@respx.mock
+def test_graphql_keeps_data_when_only_requested_reviewers_are_hidden(caplog):
+    _mock_token()
+    body = {"data": {"ok": True}, "errors": [_reviewer_error(), _reviewer_error()]}
+    route = respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(200, json=body))
+    gh, http, _ = _client()
+    with http, caplog.at_level(logging.WARNING):
+        assert gh.graphql("query{}", {}) == {"ok": True}
+    assert route.call_count == 1
+    assert "graphql_reviewers_hidden count=2" in caplog.text
+    assert "not accessible" not in caplog.text
+
+
+@respx.mock
+def test_graphql_hidden_reviewers_on_last_quota_request_is_not_a_rate_limit():
+    _mock_token()
+    route = respx.post(GRAPHQL_URL).mock(
+        return_value=httpx.Response(
+            200,
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1100"},
+            json={"data": {"ok": True}, "errors": [_reviewer_error()]},
+        )
+    )
+    gh, http, sleeps = _client()
+    with http:
+        assert gh.graphql("query{}", {}) == {"ok": True}
+    assert route.call_count == 1
+    assert sleeps == [101.0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"data": None, "errors": [_reviewer_error()]},
+        {"errors": [_reviewer_error()]},
+        {"data": {"ok": True}, "errors": []},
+        {"data": {"ok": True}, "errors": [_reviewer_error(), _reviewer_error(("repository", "pullRequests"))]},
+        {"data": {"ok": True}, "errors": [{"message": "requestedReviewer"}]},
+        {"data": {"ok": True}, "errors": [_reviewer_error(())]},
+        {"data": {"ok": True}, "errors": ["requestedReviewer"]},
+        {"data": {"ok": True}, "errors": [{"path": "requestedReviewer"}]},
+    ],
+)
+@respx.mock
+def test_graphql_other_errors_still_raise(body):
+    _mock_token()
+    respx.post(GRAPHQL_URL).mock(return_value=httpx.Response(200, json=body))
+    gh, http, _ = _client()
+    with http, pytest.raises(GitHubGraphQLError):
+        gh.graphql("query{}", {})
+
+
+def test_listing_reads_only_merged_pull_requests():
+    assert "states: MERGED" in PR_PAGE_QUERY
