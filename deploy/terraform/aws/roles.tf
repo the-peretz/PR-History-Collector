@@ -9,6 +9,7 @@ locals {
   rules        = "rules/org=*/repo=*"
   review_files = ["${local.rules}/rules.json", "${local.rules}/rules.md", "${local.rules}/reviews/*.md"]
   approval     = "${local.rules}/approval.sha256"
+  asks         = "${local.rules}/asks/*.json"
   # Workers may publish candidates but cannot write approval hashes.
   access = {
     portal = {
@@ -17,8 +18,8 @@ locals {
       delete = [local.lock]
     }
     worker = {
-      read   = [local.registry, "prs/*", "_index/*", "_checkpoints/*", "${local.rules}/state.json"]
-      write  = concat(local.review_files, ["${local.rules}/state.json", "prs/*", "kb/*", "_checkpoints/*", "_runs/*", "_index/*"])
+      read   = [local.registry, "prs/*", "_index/*", "_checkpoints/*", "${local.rules}/state.json", local.asks]
+      write  = concat(local.review_files, ["${local.rules}/state.json", local.asks, "prs/*", "kb/*", "_checkpoints/*", "_runs/*", "_index/*"])
       delete = [local.lock, "_checkpoints/_collector.lock"]
     }
     mcp = {

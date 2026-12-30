@@ -20,6 +20,7 @@ class Counts:
     records: int = 0
     batches: int = 0
     batches_failed: int = 0
+    batches_reused: int = 0
     consolidation: str = "skipped"
     rules: int = 0
     written: bool = False
@@ -40,7 +41,7 @@ class MeteredModel:
         except BudgetUnavailable:
             # A rejected reservation sent no request.
             raise
-        except Exception:
+        except BaseException:
             self.incomplete = True
             raise
         self.inputs += result.input_tokens

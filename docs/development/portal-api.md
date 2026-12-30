@@ -176,6 +176,8 @@ Times are Unix seconds with null finish while running. Status is `running`,
 `succeeded` or `failed`. The local service runs one job at a time with a
 one-hour timeout, discards subprocess output and marks interrupted jobs
 failed on startup. Inspect repository locks and checkpoints before retrying.
+Retried mining reuses the batches it already
+[saved](../providers.md#mine-and-approve-review-rules).
 Actions are `collect`, `backfill`, `mine`, `retry-mine`, `init`, `index`
 and `retry-index`. Mining requires the repository's mine flag. Initialization
 sets up the shared pgvector schema. For Bedrock use the CLI for whole-source
@@ -262,7 +264,11 @@ cronJobs:
 MCP checks the snapshot on every lookup. Scheduled workers read it at
 launch. Explicit `REPOS` limits either consumer to the intersection.
 Mining and retry also require `mine: true`. An empty scope returns no
-repositories and launches no work. Missing or invalid snapshots fail
+repositories and launches no work. A mining job continues past a repository
+that fails, then exits with an error, unless the
+[model budget stops it](../providers.md#mine-and-approve-review-rules).
+A repository with no recurring feedback succeeds with zero rules and keeps
+its earlier candidate and approval. Missing or invalid snapshots fail
 closed. Changes take effect after publication and leave in-flight work
 and archived history intact. Direct collector and miner CLIs retain their
 existing configuration.

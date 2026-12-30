@@ -240,12 +240,37 @@ write access to both rules and approval records could forge approval.
 
 The default `MINER_BATCH_SIZE` is 20 PRs (range 1–20). Set
 `CONSOLIDATE_RULES=false` to skip model-assisted grouping. `MIN_SUPPORT`
-defaults to three distinct PRs. Empty results, invalid evidence, failed model
-calls and budget exhaustion leave previous candidates intact. Mining and
-approval use the same repository lease as collection.
+defaults to three distinct PRs. When no request reaches that support, the
+repository is completed and the run succeeds with zero rules and a null
+`rules_hash`. No candidate is written, so an earlier candidate and its
+approval stay as they are. A repository with no saved PR records fails
+instead, so collect it first. Invalid evidence, failed model calls and budget
+exhaustion also leave previous candidates intact. Mining and approval use the
+same repository lease as collection.
 
-Without `--repo`, mine and retry process the allowlist in order and stop at
-the first failure. Each repository has a `state.json` beside its candidate.
+Each batch's checked answer is saved under the repository's `asks/` folder,
+beside its candidate. A later `mine` or `retry` sends only batches that are
+new or changed, so a job that stops at a time or budget limit continues where
+it left off, and a rerun after success pays for new work only. Consolidation is
+a single request and is sent again on every run, so the candidate's wording can
+differ between runs. A batch is matched by a SHA-256 of the provider, model,
+endpoint setting and exact prompt. Changing the model or endpoint starts fresh,
+as does changing `MINER_BATCH_SIZE` or upgrading to a release with a different
+prompt. Batches follow PR number order. New higher numbers leave earlier
+batches alone, but a lower number that arrives later, such as a long-open PR
+merging or a backfill, changes every batch from that point on. A changed review
+affects its own batch. Saved files hold redacted rule text and PR numbers, not
+prompts or credentials. Invalid entries are requested again. You can delete the
+folder to force fresh requests; old entries are not removed automatically. The
+miner needs read and write access to it. Without that access it warns, mines
+anyway and saves nothing.
+
+Without `--repo`, mine and retry process the allowlist in order. A repository
+that fails or is busy is reported, the others are still mined, and the command
+exits with an error at the end. A failed model call closes the invocation
+budget, and an exhausted budget cannot pay for more requests. In both cases
+the command stops there and leaves later repositories for retry.
+Each repository has a `state.json` beside its candidate.
 Mine schedules all selected repositories before the first model call.
 Retry processes pending, failed or interrupted (running) repositories from saved PRs with
 current settings and a fresh invocation budget. It skips completed and
@@ -254,7 +279,7 @@ unstarted repositories. No GitHub access is needed.
 Evaluation mines in memory from PRs dated before the cutoff and reports the
 fraction of later human review bodies and inline comments the model judges
 covered. It uses merge date or, for unmerged PRs, creation date. It writes
-nothing to the store.
+nothing to the store and does not use saved batches.
 
 ### Index and search PR history
 

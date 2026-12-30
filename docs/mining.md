@@ -11,17 +11,21 @@ If a report write fails, the miner warns and continues. Check the repository's
 
 | Run status | Meaning |
 | --- | --- |
-| `running` | Mining started. A crash can leave this record open. |
-| `succeeded` | A new candidate is ready for human review. |
-| `failed` | Check the batch counts, consolidation outcome and publication flag. |
+| `running` | Mining started. A crash or a killed process can leave this record open. |
+| `succeeded` | A new candidate is ready for human review. With a `rules` count of zero, nothing reached the minimum support and the earlier candidate is unchanged. |
+| `failed` | Mining hit an error or was interrupted. Check the batch counts, consolidation outcome and publication flag. |
 | `skipped_locked` | The repository was busy. Run the command again after the lease clears. |
 | `spend_halted` | The next model request exceeded the remaining budget and was never sent. |
 
 Each record identifies the repository in `repos` and has `kind` set to `mine`.
 The `counts` object includes PR records processed, batches attempted and failed,
 consolidation outcome, rule count and whether the candidate was written.
+`batches_reused` counts batches answered from
+[saved results](providers.md#mine-and-approve-review-rules), which send no
+request and add no tokens or cost to this run.
 Failed extraction or consolidation stops publication. Fix the problem before
-running `rules-miner retry`, which reprocesses saved PRs with a fresh budget.
+running `rules-miner retry`, which reprocesses saved PRs with a fresh budget
+and reuses saved batches.
 Completed repositories skipped during retry produce no new run records.
 
 ## Trace a candidate to its review evidence
@@ -94,7 +98,8 @@ or delivery failures. Delivery errors log a warning and leave the mining outcome
 unchanged. Check run reports for consolidation errors and unknown costs.
 
 The invocation budget covers generation across the selected repositories.
-Retry starts a new budget and can repeat paid calls. The optional Terraform
+Retry starts a new budget. It can repeat paid calls for consolidation and for
+batches that changed or were not saved. The optional Terraform
 monthly budget tracks billed AWS costs across the account or the Amazon
 Bedrock service, including other workloads. It emails on actual and forecast
 thresholds. Billing can lag and alerts cannot stop spending.
@@ -102,7 +107,7 @@ thresholds. Billing can lag and alerts cannot stop spending.
 ## Evaluating without publication
 
 `rules-miner-eval` prints usage for training and judging together and writes
-no run or candidate. A valid training set with no supported rules reports
+no run, candidate or saved batch. A valid training set with no supported rules reports
 zero coverage and skips judging. Missing training records, invalid model
 responses and failed calls stop evaluation. Check the number of held-out
 asks before interpreting recall. With no asks, the reported zero provides

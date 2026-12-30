@@ -15,7 +15,7 @@ def require_model():
     return model
 
 
-def mine_records(model, records, *, counts: Counts | None = None, allow_empty=False) -> list[dict]:
+def mine_records(model, records, *, counts: Counts | None = None, allow_empty=False, cache=None) -> list[dict]:
     counts = counts or Counts()
     size = int(os.getenv("MINER_BATCH_SIZE", "20"))
     support = int(os.getenv("MIN_SUPPORT", "3"))
@@ -27,10 +27,12 @@ def mine_records(model, records, *, counts: Counts | None = None, allow_empty=Fa
         counts.records += len(batch)
         counts.batches += 1
         try:
-            asks.extend(extract_asks(model, list(batch)))
+            asks.extend(extract_asks(model, list(batch), cache))
         except Exception:
             counts.batches_failed += 1
             raise
+        if cache:
+            counts.batches_reused = cache.reused
     groups = group_asks(asks)
     if consolidate == "true" and len(groups) >= 2:
         try:

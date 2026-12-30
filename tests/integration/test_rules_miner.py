@@ -1,4 +1,5 @@
 import json
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -101,14 +102,14 @@ def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse)
     assert approved_rules(h, REPO)["rules_hash"] == digest
     assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     state = PREFIX + "state.json"
-    assert json.loads(h.store.read(state))["status"] == ("running" if interrupted else "failed")
+    assert json.loads(h.store.read(state))["status"] == "failed"
     assert model.generate.call_count == 3
     model.generate.side_effect = batch_reply
     __main__.main(["retry"])
     assert json.loads(h.store.read(state))["status"] == "completed"
     assert json.loads(h.store.read(PREFIX + "rules.json"))["rules"][0]["support"] == 4
     __main__.main(["retry"])
-    assert model.generate.call_count == 5
+    assert model.generate.call_count == 4
 
 
 def test_rules_disabled_and_busy(setup):
@@ -160,6 +161,7 @@ def test_rules_no_budget_preserves_approval(setup, monkeypatch):
     monkeypatch.setenv("AI_BUDGET_USD", "0.000001")
     factory.return_value.budget = ai.Budget("AI")
     factory.return_value.generate.side_effect = factory.return_value.budget.reserve
+    monkeypatch.setenv("AI_MODEL", "other")
     with pytest.raises(SystemExit):
         __main__.main(MINE)
     assert approved_rules(h, REPO)["rules_hash"] == digest
@@ -226,6 +228,7 @@ def test_run_includes_consolidation_and_usage(setup, monkeypatch, capsys):
     assert doc["counts"] == {
         "batches": 1,
         "batches_failed": 0,
+        "batches_reused": 0,
         "consolidation": "ok",
         "records": 4,
         "rules": 1,
@@ -322,18 +325,24 @@ def test_legacy_ci_fix_in_prompt(setup, monkeypatch):
     assert "Pin versions" in factory.return_value.generate.call_args.args[0]
 
 
-def test_empty_mine_preserves_approval_until_retry(setup):
+def test_empty_mine_completes_and_preserves_approval(setup, monkeypatch, capsys):
     h, factory = setup
     __main__.main(MINE)
     digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
     __main__.main(["approve", "--repo", REPO, "--hash", digest])
-    factory.return_value.generate.side_effect = [reply([]), reply([RULE])]
-    with pytest.raises(SystemExit):
-        __main__.main(MINE)
+    previous = [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
+    capsys.readouterr()
+    factory.return_value.generate.return_value = reply([])
+    monkeypatch.setenv("AI_MODEL", "other")
+    __main__.main(MINE)
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["rules_hash"] is None and summary["rules"] == 0 and summary["written"] is False
+    assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     assert approved_rules(h, REPO)["rules_hash"] == digest
+    assert json.loads(h.store.read(PREFIX + "state.json"))["status"] == "completed"
+    assert [run["status"] for run in runs(h)] == ["succeeded", "succeeded"]
     __main__.main(["retry"])
-    assert not approved_rules(h, REPO)
-    assert json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"] != digest
+    assert factory.return_value.generate.call_count == 2
 
 
 def test_import_legacy_requires_fresh_approval(setup, tmp_path, capsys):
@@ -394,6 +403,7 @@ def test_metrics_terminal_only_and_nonfatal(setup, monkeypatch, caplog, managed)
     with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
         __main__.main(MINE)
     model.generate.side_effect = [RuntimeError(), reply([RULE])]
+    monkeypatch.setenv("AI_MODEL", "other")
     with pytest.raises(SystemExit):
         __main__.main(MINE)
     put = client.return_value.put_metric_data
@@ -408,3 +418,211 @@ def test_metrics_terminal_only_and_nonfatal(setup, monkeypatch, caplog, managed)
         [{"MetricName": "BatchesFailed", "Value": 1, "Unit": "Count"}],
         [{"MetricName": "MinerSpendUSD", "Value": 0.00004, "Unit": "None"}],
     ]
+
+
+def runs(h):
+    return [json.loads(h.store.read(key)) for key in sorted(h.store.iter_keys("_runs/"))]
+
+
+def status(h, name):
+    return json.loads(h.store.read(PREFIX.replace("widgets", name) + "state.json"))["status"]
+
+
+def copy_to_tools(h):
+    for key in list(h.store.iter_keys("prs/org=example/repo=widgets/")):
+        h.store.write(key.replace("widgets", "tools"), h.store.read(key), "application/json")
+
+
+def cite_all(prompt, max_tokens):
+    data = prompt.rsplit("<review_data>\n", 1)[1].split("\n</review_data>")[0]
+    return reply([dict(RULE, pr_numbers=[json.loads(line)["pr"] for line in data.splitlines()])])
+
+
+def sent(model):
+    """PR numbers of each extraction request."""
+    return [
+        [json.loads(line)["pr"] for line in call.args[0].rsplit("<review_data>\n", 1)[1].splitlines()[:-1]]
+        for call in model.generate.call_args_list
+    ]
+
+
+def test_no_supported_rules_does_not_block_later_repositories(setup):
+    h, factory = setup
+    copy_to_tools(h)
+    factory.return_value.generate.side_effect = [reply([]), reply([RULE])]
+    __main__.main(["mine"])
+    assert status(h, "widgets") == status(h, "tools") == "completed"
+    assert not h.store.read(PREFIX + "rules.json")
+    assert h.store.read(PREFIX.replace("widgets", "tools") + "rules.json")
+
+
+def test_repository_without_records_fails_without_blocking_later_ones(setup, monkeypatch, capsys):
+    h, _ = setup
+    copy_to_tools(h)
+    monkeypatch.setenv("REPOS", "example/empty," + REPO)
+    with pytest.raises(SystemExit) as error:
+        __main__.main(["mine"])
+    assert error.value.code == 1
+    assert "example/empty" in capsys.readouterr().err
+    assert status(h, "empty") == "failed" and status(h, "widgets") == "completed"
+
+
+def test_failure_continues_with_the_next_repository(setup):
+    h, factory = setup
+    copy_to_tools(h)
+    factory.return_value.generate.side_effect = [reply({}), reply([RULE])]
+    with pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "widgets") == "failed" and status(h, "tools") == "completed"
+
+
+@pytest.mark.parametrize("limit", ["1", "0.000001"])
+def test_closed_or_exhausted_budget_leaves_later_repositories_pending(setup, monkeypatch, capsys, limit):
+    h, factory = setup
+    copy_to_tools(h)
+    model = factory.return_value
+    model.budget = budget(monkeypatch, limit)
+
+    def fail(prompt, max_tokens):
+        model.budget.reserve(prompt, max_tokens)
+        model.budget.halt()
+        raise RuntimeError
+
+    model.generate.side_effect = fail
+    with pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "widgets") == "failed" and status(h, "tools") == "pending"
+    assert model.generate.call_count == 1
+    assert ("AI_BUDGET_USD" in capsys.readouterr().err) == (limit != "1")
+    assert [run["repos"] for run in runs(h)] == [[REPO]]
+
+
+def test_busy_repository_does_not_block_later_ones(setup):
+    h, _ = setup
+    copy_to_tools(h)
+    with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "tools") == "completed"
+    assert not h.store.read(PREFIX + "state.json")
+
+
+@pytest.mark.parametrize("stop", [SystemExit(1), KeyboardInterrupt()])
+def test_stopped_run_is_completed_without_repeating_requests(setup, monkeypatch, stop):
+    h, factory = setup
+    monkeypatch.setenv("MINER_BATCH_SIZE", "2")
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = [cite_all("<review_data>\n" + '{"pr":1}\n{"pr":2}' + "\n</review_data>", 1), stop]
+    with pytest.raises(type(stop)):
+        __main__.main(MINE)
+    assert status(h, "widgets") == "failed"
+    (stopped,) = runs(h)
+    assert stopped["status"] == "failed" and stopped["ended_at"]
+    # The interrupted request may have been billed.
+    assert stopped["est_cost_usd"] is None
+    model.budget = budget(monkeypatch)
+    model.generate.reset_mock(side_effect=True)
+    model.generate.side_effect = cite_all
+    __main__.main(["retry"])
+    assert sent(model) == [[3, 4]]
+    assert json.loads(h.store.read(PREFIX + "rules.json"))["rules"][0]["evidence_prs"] == [1, 2, 3, 4]
+    (done,) = [run for run in runs(h) if run["status"] == "succeeded"]
+    assert done["counts"]["batches"] == 2 and done["counts"]["batches_reused"] == 1
+    assert done["input_tokens"] == 20
+
+
+def test_new_pull_requests_leave_saved_batches_in_place(setup, monkeypatch):
+    h, factory = setup
+    monkeypatch.setenv("MINER_BATCH_SIZE", "2")
+    model = factory.return_value
+    model.generate.side_effect = cite_all
+    __main__.main(MINE)
+    model.generate.reset_mock()
+    # Sorts between 1 and 2 as a key, and lands in a later year.
+    record = {"number": 10, "reviews": [{"body": "Add tests", "author": "peer"}]}
+    h.store.write("prs/org=example/repo=widgets/year=2024/10.json", json.dumps(record).encode(), "application/json")
+    __main__.main(MINE)
+    assert sent(model) == [[10]]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        b"{",
+        b"\xff",
+        b"null",
+        b"{}",
+        b"[1]",
+        b"[{}]",
+        json.dumps([dict(RULE, rule="Add tests", pr_numbers=[1, 77])]).encode(),
+        json.dumps([dict(RULE, rule="Add\u200btests", pr_numbers=[1])]).encode(),
+        json.dumps([{"category": "nonsense", "rule": "Add tests", "pr_numbers": [1]}]).encode(),
+        json.dumps([{"category": "testing", "rule": "Add tests", "pr_numbers": [True]}]).encode(),
+        json.dumps([{"category": "testing", "rule": "Add tests", "pr_numbers": [1], "extra": 1}]).encode(),
+    ],
+)
+def test_invalid_saved_batch_is_requested_again(setup, entry):
+    h, factory = setup
+    __main__.main(MINE)
+    (key,) = h.store.iter_keys(PREFIX + "asks/")
+    good = h.store.read(key)
+    h.store.write(key, entry, "application/json")
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 2
+    assert h.store.read(key) == good
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [("AI_MODEL", "second"), ("AI_PROVIDER", "openai"), ("GATEWAY_BASE_URL", "https://other.example/v1")],
+)
+def test_changed_model_starts_fresh(setup, monkeypatch, name, value):
+    h, factory = setup
+    monkeypatch.setenv("AI_PROVIDER", "gateway")
+    monkeypatch.setenv("AI_MODEL", "first")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example/v1")
+    __main__.main(MINE)
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 1
+    monkeypatch.setenv(name, value)
+    __main__.main(MINE)
+    assert factory.return_value.generate.call_count == 2
+    for key in h.store.iter_keys(PREFIX + "asks/"):
+        assert re.fullmatch(r"[0-9a-f]{64}\.json", key.rsplit("/", 1)[1])
+        saved = h.store.read(key)
+        assert b"review_data" not in saved and b"example" not in saved
+
+
+def test_unusable_batch_storage_does_not_stop_mining(setup, monkeypatch, caplog):
+    h, _ = setup
+    read, write = h.store.read, h.store.write
+
+    def deny(call):
+        def wrapped(key, *args):
+            if "/asks/" in key:
+                raise PermissionError("SENSITIVE")
+            return call(key, *args)
+
+        return wrapped
+
+    monkeypatch.setattr(History, "from_env", lambda: h)
+    monkeypatch.setattr(h.store, "read", deny(read))
+    monkeypatch.setattr(h.store, "write", deny(write))
+    __main__.main(MINE)
+    assert status(h, "widgets") == "completed" and h.store.read(PREFIX + "rules.json")
+    assert "Could not save mined batch" in caplog.text and "SENSITIVE" not in caplog.text
+
+
+@pytest.mark.parametrize("stop", [SystemExit(1), KeyboardInterrupt()])
+def test_stopped_run_is_recorded_as_failed(setup, monkeypatch, stop):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = stop
+    with pytest.raises(type(stop)):
+        __main__.main(MINE)
+    assert status(h, "widgets") == "failed"
+    (run,) = runs(h)
+    assert run["status"] == "failed" and run["ended_at"]
+    # The interrupted request may have been billed.
+    assert run["est_cost_usd"] is None
