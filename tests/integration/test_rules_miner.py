@@ -160,6 +160,7 @@ def test_rules_no_budget_preserves_approval(setup, monkeypatch):
     monkeypatch.setenv("AI_BUDGET_USD", "0.000001")
     factory.return_value.budget = ai.Budget("AI")
     factory.return_value.generate.side_effect = factory.return_value.budget.reserve
+    monkeypatch.setenv("AI_MODEL", "other")
     with pytest.raises(SystemExit):
         __main__.main(MINE)
     assert approved_rules(h, REPO)["rules_hash"] == digest
@@ -322,18 +323,24 @@ def test_legacy_ci_fix_in_prompt(setup, monkeypatch):
     assert "Pin versions" in factory.return_value.generate.call_args.args[0]
 
 
-def test_empty_mine_preserves_approval_until_retry(setup):
+def test_empty_mine_completes_and_preserves_approval(setup, monkeypatch, capsys):
     h, factory = setup
     __main__.main(MINE)
     digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
     __main__.main(["approve", "--repo", REPO, "--hash", digest])
-    factory.return_value.generate.side_effect = [reply([]), reply([RULE])]
-    with pytest.raises(SystemExit):
-        __main__.main(MINE)
+    previous = [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
+    capsys.readouterr()
+    factory.return_value.generate.return_value = reply([])
+    monkeypatch.setenv("AI_MODEL", "other")
+    __main__.main(MINE)
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["rules_hash"] is None and summary["rules"] == 0 and summary["written"] is False
+    assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     assert approved_rules(h, REPO)["rules_hash"] == digest
+    assert json.loads(h.store.read(PREFIX + "state.json"))["status"] == "completed"
+    assert [run["status"] for run in runs(h)] == ["succeeded", "succeeded"]
     __main__.main(["retry"])
-    assert not approved_rules(h, REPO)
-    assert json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"] != digest
+    assert factory.return_value.generate.call_count == 2
 
 
 def test_import_legacy_requires_fresh_approval(setup, tmp_path, capsys):
@@ -394,6 +401,7 @@ def test_metrics_terminal_only_and_nonfatal(setup, monkeypatch, caplog, managed)
     with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
         __main__.main(MINE)
     model.generate.side_effect = [RuntimeError(), reply([RULE])]
+    monkeypatch.setenv("AI_MODEL", "other")
     with pytest.raises(SystemExit):
         __main__.main(MINE)
     put = client.return_value.put_metric_data
@@ -408,3 +416,89 @@ def test_metrics_terminal_only_and_nonfatal(setup, monkeypatch, caplog, managed)
         [{"MetricName": "BatchesFailed", "Value": 1, "Unit": "Count"}],
         [{"MetricName": "MinerSpendUSD", "Value": 0.00004, "Unit": "None"}],
     ]
+
+
+def runs(h):
+    return [json.loads(h.store.read(key)) for key in sorted(h.store.iter_keys("_runs/"))]
+
+
+def status(h, name):
+    return json.loads(h.store.read(PREFIX.replace("widgets", name) + "state.json"))["status"]
+
+
+def copy_to_tools(h):
+    for key in list(h.store.iter_keys("prs/org=example/repo=widgets/")):
+        h.store.write(key.replace("widgets", "tools"), h.store.read(key), "application/json")
+
+
+def cite_all(prompt, max_tokens):
+    data = prompt.rsplit("<review_data>\n", 1)[1].split("\n</review_data>")[0]
+    return reply([dict(RULE, pr_numbers=[json.loads(line)["pr"] for line in data.splitlines()])])
+
+
+def sent(model):
+    """PR numbers of each extraction request."""
+    return [
+        [json.loads(line)["pr"] for line in call.args[0].rsplit("<review_data>\n", 1)[1].splitlines()[:-1]]
+        for call in model.generate.call_args_list
+    ]
+
+
+def test_no_supported_rules_does_not_block_later_repositories(setup):
+    h, factory = setup
+    copy_to_tools(h)
+    factory.return_value.generate.side_effect = [reply([]), reply([RULE])]
+    __main__.main(["mine"])
+    assert status(h, "widgets") == status(h, "tools") == "completed"
+    assert not h.store.read(PREFIX + "rules.json")
+    assert h.store.read(PREFIX.replace("widgets", "tools") + "rules.json")
+
+
+def test_repository_without_records_fails_without_blocking_later_ones(setup, monkeypatch, capsys):
+    h, _ = setup
+    copy_to_tools(h)
+    monkeypatch.setenv("REPOS", "example/empty," + REPO)
+    with pytest.raises(SystemExit) as error:
+        __main__.main(["mine"])
+    assert error.value.code == 1
+    assert "example/empty" in capsys.readouterr().err
+    assert status(h, "empty") == "failed" and status(h, "widgets") == "completed"
+
+
+def test_failure_continues_with_the_next_repository(setup):
+    h, factory = setup
+    copy_to_tools(h)
+    factory.return_value.generate.side_effect = [reply({}), reply([RULE])]
+    with pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "widgets") == "failed" and status(h, "tools") == "completed"
+
+
+@pytest.mark.parametrize("limit", ["1", "0.000001"])
+def test_closed_or_exhausted_budget_leaves_later_repositories_pending(setup, monkeypatch, capsys, limit):
+    h, factory = setup
+    copy_to_tools(h)
+    model = factory.return_value
+    model.budget = budget(monkeypatch, limit)
+
+    def fail(prompt, max_tokens):
+        model.budget.reserve(prompt, max_tokens)
+        model.budget.halt()
+        raise RuntimeError
+
+    model.generate.side_effect = fail
+    with pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "widgets") == "failed" and status(h, "tools") == "pending"
+    assert model.generate.call_count == 1
+    assert ("AI_BUDGET_USD" in capsys.readouterr().err) == (limit != "1")
+    assert [run["repos"] for run in runs(h)] == [[REPO]]
+
+
+def test_busy_repository_does_not_block_later_ones(setup):
+    h, _ = setup
+    copy_to_tools(h)
+    with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    assert status(h, "tools") == "completed"
+    assert not h.store.read(PREFIX + "state.json")

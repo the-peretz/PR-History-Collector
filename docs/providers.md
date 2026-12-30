@@ -187,12 +187,20 @@ write access to both rules and approval records could forge approval.
 
 The default `MINER_BATCH_SIZE` is 20 PRs (range 1–20). Set
 `CONSOLIDATE_RULES=false` to skip model-assisted grouping. `MIN_SUPPORT`
-defaults to three distinct PRs. Empty results, invalid evidence, failed model
-calls and budget exhaustion leave previous candidates intact. Mining and
-approval use the same repository lease as collection.
+defaults to three distinct PRs. When no request reaches that support, the
+repository is completed and the run succeeds with zero rules and a null
+`rules_hash`. No candidate is written, so an earlier candidate and its
+approval stay as they are. A repository with no saved PR records fails
+instead, so collect it first. Invalid evidence, failed model calls and budget
+exhaustion also leave previous candidates intact. Mining and approval use the
+same repository lease as collection.
 
-Without `--repo`, mine and retry process the allowlist in order and stop at
-the first failure. Each repository has a `state.json` beside its candidate.
+Without `--repo`, mine and retry process the allowlist in order. A repository
+that fails or is busy is reported, the others are still mined, and the command
+exits with an error at the end. A failed model call closes the invocation
+budget, and an exhausted budget cannot pay for more requests. In both cases
+the command stops there and leaves later repositories for retry.
+Each repository has a `state.json` beside its candidate.
 Mine schedules all selected repositories before the first model call.
 Retry processes pending, failed or interrupted (running) repositories from saved PRs with
 current settings and a fresh invocation budget. It skips completed and

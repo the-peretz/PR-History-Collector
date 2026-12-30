@@ -262,7 +262,11 @@ cronJobs:
 MCP checks the snapshot on every lookup. Scheduled workers read it at
 launch. Explicit `REPOS` limits either consumer to the intersection.
 Mining and retry also require `mine: true`. An empty scope returns no
-repositories and launches no work. Missing or invalid snapshots fail
+repositories and launches no work. A mining job continues past a repository
+that fails, then exits with an error, unless the
+[model budget stops it](../providers.md#mine-and-approve-review-rules).
+A repository with no recurring feedback succeeds with zero rules and keeps
+its earlier candidate and approval. Missing or invalid snapshots fail
 closed. Changes take effect after publication and leave in-flight work
 and archived history intact. Direct collector and miner CLIs retain their
 existing configuration.

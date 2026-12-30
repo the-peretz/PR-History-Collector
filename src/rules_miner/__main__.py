@@ -1,11 +1,12 @@
 import argparse
 import json
+import sys
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
 from core.history import History
-from providers.ai.budget import BudgetUnavailable
+from providers.ai.budget import Budget, BudgetUnavailable
 from .reporting import MiningRun
 from .mining import mine_records, require_model
 from .rules_store import RepositoryBusy, approve_rules, import_legacy, locked, prefix, write_candidate
@@ -36,9 +37,12 @@ def mine(history, repo, model):
         run.record("running")
         try:
             state(history, repo, "running")
-            rules = mine_records(run.model, history.records(repo), counts=run.counts)
-            digest = write_candidate(history, repo, rules)
-            run.counts.written = True
+            # Finding nothing in a non-empty archive is a result, not a fault. The previous candidate stays.
+            rules = mine_records(run.model, history.records(repo), counts=run.counts, allow_empty=True)
+            digest = None
+            if rules:
+                digest = write_candidate(history, repo, rules)
+                run.counts.written = True
             state(history, repo, "completed")
         except Exception as exc:
             halted = isinstance(exc, BudgetUnavailable)
@@ -47,6 +51,38 @@ def mine(history, repo, model):
             raise
         run.record("succeeded")
         print(json.dumps({"repo": repo, "rules_hash": digest, **asdict(run.counts), **run.model.usage()}))
+
+
+def budget_closed(model):
+    """A failed request closes the shared budget, so no later repository can be mined."""
+    budget = getattr(model, "budget", None)
+    return isinstance(budget, Budget) and budget.closed
+
+
+def mine_all(history, repos, model, *, schedule):
+    failed = []
+    if schedule:
+        # Schedule the entire allowlist before the first model call. A
+        # failure or exhausted budget leaves later repositories retryable.
+        for repo in repos:
+            try:
+                with mining_lease(history, repo, model):
+                    state(history, repo, "pending")
+            except Exception:
+                print(f"Could not schedule {repo}", file=sys.stderr)
+                failed.append(repo)
+    for repo in [repo for repo in repos if repo not in failed]:
+        try:
+            mine(history, repo, model)
+        except BudgetUnavailable:
+            raise
+        except Exception:
+            print(f"Mining failed for {repo}", file=sys.stderr)
+            failed.append(repo)
+            if budget_closed(model):
+                break
+    if failed:
+        raise RuntimeError("Could not mine all repositories")
 
 
 def main(argv=None):
@@ -72,21 +108,7 @@ def main(argv=None):
             print(json.dumps({"repo": repo, "rules_hash": digest, "approved": False}))
             return
         repos = [history.require(args.repo)] if args.repo else history.repos
-        model = require_model()
-        if args.cmd == "mine":
-            # Schedule the entire allowlist before the first model call. A
-            # failure or exhausted budget leaves later repositories retryable.
-            schedule_failed = False
-            for repo in repos:
-                try:
-                    with mining_lease(history, repo, model):
-                        state(history, repo, "pending")
-                except Exception:
-                    schedule_failed = True
-            if schedule_failed:
-                raise RuntimeError("Could not schedule all repositories")
-        for repo in repos:
-            mine(history, repo, model)
+        mine_all(history, repos, require_model(), schedule=args.cmd == "mine")
     except BudgetUnavailable:
         parser.exit(1, "Mining halted before exceeding AI_BUDGET_USD. Check the budget before retrying.\n")
     except Exception:

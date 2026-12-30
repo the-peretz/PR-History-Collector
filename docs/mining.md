@@ -12,7 +12,7 @@ If a report write fails, the miner warns and continues. Check the repository's
 | Run status | Meaning |
 | --- | --- |
 | `running` | Mining started. A crash can leave this record open. |
-| `succeeded` | A new candidate is ready for human review. |
+| `succeeded` | A new candidate is ready for human review. With a `rules` count of zero, nothing reached the minimum support and the earlier candidate is unchanged. |
 | `failed` | Check the batch counts, consolidation outcome and publication flag. |
 | `skipped_locked` | The repository was busy. Run the command again after the lease clears. |
 | `spend_halted` | The next model request exceeded the remaining budget and was never sent. |
