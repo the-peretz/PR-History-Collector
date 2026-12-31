@@ -314,9 +314,9 @@ class GitHubClient:
     def get_pull_files_patch(self, owner: str, repo: str, number: int, max_pages: int = 10) -> str:
         """Per-file patches from GET /pulls/{n}/files as diff blocks, for PRs whose full diff is refused.
 
-        Files without a `patch` (binary, or too large for GitHub to inline) are skipped. A permanent refusal
-        after the first page, or files left beyond max_pages, returns a PartialDiff. Transient failures on
-        any page propagate so the PR is retried.
+        Return a PartialDiff if any file has a missing or empty patch, a later page is permanently
+        refused, or the page limit is reached with a full page. Raise DiffUnavailable if no patches
+        are available. Transient failures on any page propagate so the PR is retried.
         """
         path = f"/repos/{owner}/{repo}/pulls/{number}/files"
         blocks: list[str] = []
@@ -340,6 +340,7 @@ class GitHubClient:
             for f in files:
                 patch = f.get("patch")
                 if not patch:
+                    partial = True
                     continue
                 new = f["filename"]
                 old = f.get("previous_filename") or new
