@@ -603,18 +603,20 @@ def _files_page(n, start=0, patch=True):
     ]
 
 
+@pytest.mark.parametrize("patch_fields", [{}, {"patch": ""}], ids=["missing", "empty"])
 @respx.mock
-def test_get_pull_files_patch_builds_diff_blocks_and_skips_patchless_files():
+def test_get_pull_files_patch_marks_diff_partial_when_skipping_patchless_files(patch_fields):
     _mock_token()
     files = [
         {"filename": "a.py", "patch": "@@ -1 +1 @@\n+a"},
-        {"filename": "img.png"},
+        {"filename": "img.png", **patch_fields},
         {"filename": "new.py", "previous_filename": "old.py", "patch": "@@ -1 +1 @@\n+n"},
     ]
     route = respx.get(FILES_URL).mock(return_value=httpx.Response(200, json=files))
     gh, http, _ = _client()
     text = gh.get_pull_files_patch("example", "widgets", 7)
     http.close()
+    assert isinstance(text, PartialDiff)
     assert "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n+a" in text
     assert "img.png" not in text
     assert "diff --git a/old.py b/new.py\n@@ -1 +1 @@\n+n" in text
